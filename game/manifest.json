@@ -1,0 +1,8 @@
+{
+  "version": "1.0.0",
+  "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
+  "files": {
+    "pixel_dungeon.py": "ae6b307a37e0661f1c4ddd6a093e3c7416517733033ebe5f16d3538a9867d899"
+  },
+  "notes": "Перша версія"
+}
