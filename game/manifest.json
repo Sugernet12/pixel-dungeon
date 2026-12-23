@@ -1,8 +1,8 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "ae6b307a37e0661f1c4ddd6a093e3c7416517733033ebe5f16d3538a9867d899"
+    "pixel_dungeon.py": "a79e8a49d7fcb576ce15e761c5caf467b35108a5dab7bf4e2e612e4a387ed254"
   },
-  "notes": "Перша версія"
+  "notes": "Плавніша гра: FPS, авто-якість"
 }

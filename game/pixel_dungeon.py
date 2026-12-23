@@ -22,6 +22,7 @@ import queue
 import random
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -1841,7 +1842,7 @@ def stars_of(deaths, t, par, coins, total):
 
 
 DEFAULTS = {"v": 1, "lang": None, "fullscreen": False, "win": 0, "shake": True, "fx": True, "timer": True,
-            "name": "Player", "server": "127.0.0.1:7777", "xp": 0, "spent": 0, "up": {}, "skin": 0,
+            "fps": False, "cap": 60, "zcap": 0, "name": "Player", "server": "127.0.0.1:7777", "xp": 0, "spent": 0, "up": {}, "skin": 0,
             "skins": [0], "lv": {}, "st": {}}
 STAT_KEYS = ("coins", "deaths", "stomps", "flawless", "time", "races", "race_wins", "pvp", "pvp_wins")
 
@@ -1877,7 +1878,7 @@ class Save:
         self.save()
 
     def reset(self):
-        keep = {k: self.d[k] for k in ("lang", "fullscreen", "win", "shake", "fx", "timer", "name", "server")}
+        keep = {k: self.d[k] for k in ("lang", "fullscreen", "win", "shake", "fx", "timer", "name", "server", "fps", "cap", "zcap")}
         self.d = copy.deepcopy(DEFAULTS)
         self.d.update(keep)
         self.save()
@@ -2134,6 +2135,16 @@ STR.update({
     "mp_xp": ("Нагорода за матч: +%d досвіду", "Match reward: +%d XP"),
     "vsync": ("Англійська / Українська", "English / Ukrainian"),
     "cont": ("Продовжити гру", "Continue"),
+    "show_fps": ("Показувати FPS", "Show FPS"), "fps_limit": ("Ліміт кадрів", "Frame limit"),
+    "auto_q": ("Знижено якість для плавності", "Quality lowered for smoothness"),
+    "upd_checking": ("Перевірка оновлень…", "Checking for updates…"),
+    "upd_down": ("Завантаження оновлення %s…", "Downloading update %s…"),
+    "upd_ready": ("Оновлення %s готове — натисни U, щоб перезапустити", "Update %s ready — press U to restart"),
+    "upd_err": ("Не вдалося оновитись", "Update failed"),
+    "mp_host": ("Створити сервер на цьому ПК", "Host a server on this PC"),
+    "mp_hosting": ("Сервер працює. Друзі підключаються до %s:%d", "Server running. Friends connect to %s:%d"),
+    "mp_help": ("Грати вдвох у домашній мережі: один тисне «Створити сервер», інші вводять його IP. Через інтернет відкрий порт 7777 або користуйся Radmin VPN / Hamachi.",
+                "Same Wi-Fi/LAN: one player hosts, the others type his IP. Over the internet forward port 7777 or use Radmin VPN / Hamachi."),
 })
 
 ACT = {}
@@ -2148,7 +2159,19 @@ for _a, _ks in {
 NAV = {"up": "up", "w": "up", "cyrillic_tse": "up", "down": "down", "s": "down", "ukrainian_i": "down",
        "cyrillic_yeru": "down", "left": "left", "a": "left", "cyrillic_ef": "left", "right": "right",
        "d": "right", "cyrillic_ve": "right", "return": "enter", "kp_enter": "enter", "escape": "esc",
-       "space": "space", "backspace": "back", "r": "r", "cyrillic_ka": "r", "tab": "tab"}
+       "space": "space", "backspace": "back", "r": "r", "u": "u", "cyrillic_ka": "r", "tab": "tab"}
+
+
+# Windows: клавіші за фізичним кодом, щоб WASD працювали в будь-якій розкладці (укр/рос/англ)
+VK = {65: "a", 68: "d", 87: "w", 83: "s", 69: "e", 70: "f", 82: "r", 32: "space",
+      37: "left", 38: "up", 39: "right", 40: "down", 16: "shift_l", 17: "control_l"}
+
+
+def key_name(e):
+    lk = (e.keysym or "").lower()
+    if sys.platform.startswith("win"):
+        return VK.get(getattr(e, "keycode", -1), lk)
+    return lk
 
 
 def fmt_time(s):
@@ -2164,6 +2187,28 @@ def sign_order(world):
     """Підписи йдуть зліва направо: повертає індекс у списку підказок для кожного знака."""
     idx = sorted(range(len(world.sign_pos)), key=lambda k: (world.sign_pos[k][0], world.sign_pos[k][1]))
     return {k: r for r, k in enumerate(idx)}
+
+
+class CanvasProxy:
+    """Обгортка над Canvas: усе, крім світу, малюється в центрованій рамці 20x14 клітинок."""
+    def __init__(self, cv):
+        self.cv, self.ox, self.shift = cv, 0, True
+
+    def _d(self):
+        return self.ox if self.shift else 0
+
+    def create_image(self, x, y, **k):
+        return self.cv.create_image(x + self._d(), y, **k)
+
+    def create_text(self, x, y, **k):
+        return self.cv.create_text(x + self._d(), y, **k)
+
+    def create_rectangle(self, x0, y0, x1, y1, **k):
+        d = self._d()
+        return self.cv.create_rectangle(x0 + d, y0, x1 + d, y1, **k)
+
+    def __getattr__(self, name):
+        return getattr(self.cv, name)
 
 
 class Core:
@@ -2188,15 +2233,25 @@ class Core:
         self.root.bind("<KeyRelease>", self.on_release)
         self.root.bind("<FocusOut>", lambda e: self.held.clear())
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.ema, self.slow, self.fps_n, self.fps_t, self.fps_v = 8.0, 0, 0, time.perf_counter(), 0
+        try:                                            # Windows: точний таймер (1 мс замість 15 мс)
+            import ctypes
+            ctypes.windll.winmm.timeBeginPeriod(1)
+            self.hires = True
+        except Exception:
+            self.hires = False
 
     # --- вікно ---------------------------------------------------------------------
     def calc_z(self):
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         fs = self.sv["fullscreen"]
         aw, ah = (sw, sh) if fs else (sw - 40, sh - 120)
-        zmax = max(2, min(8, ah // (12 * VIEW_H), aw // (12 * VIEW_W)))
+        zmax = max(2, min(8, ah // (12 * VIEW_H), 99 if fs else aw // (12 * VIEW_W)))
         win = self.sv["win"]
-        return zmax if (fs or win == 0) else max(2, min(win, zmax))
+        cap = self.sv["zcap"] or 99
+        if fs or win == 0:
+            return max(2, min(zmax, 6 if fs else 4, cap))   # менший масштаб = менше пікселів = плавніше
+        return max(2, min(win, zmax))
 
     def apply_window(self, first=False):
         tk, root = self.tk, self.root
@@ -2211,10 +2266,16 @@ class Core:
         if z != self.z or self.canvas is None:
             self.z, self.T = z, 12 * z
             self.cw, self.ch = self.T * VIEW_W, self.T * VIEW_H
+        fw = root.winfo_screenwidth() if fs else self.cw
+        if self.canvas is None or fw != getattr(self, "fw", 0) or z != getattr(self, "z_built", 0):
             if self.canvas is not None:
                 self.canvas.destroy()
-            self.canvas = tk.Canvas(root, width=self.cw, height=self.ch, bg=BG, highlightthickness=0)
-            self.canvas.place(relx=0.5, rely=0.5, anchor="center")
+            self.fw, self.z_built = fw, z
+            cv = tk.Canvas(root, width=self.fw, height=self.ch, bg=BG, highlightthickness=0)
+            cv.place(relx=0.5, rely=0.5, anchor="center")
+            self.canvas = CanvasProxy(cv)
+            self.canvas.ox = (self.fw - self.cw) // 2
+            root.configure(bg=BG)
             self.S = build_sprites(tk, root, z)
             self.skin_cache.clear()
             self.tiles = {}
@@ -2275,12 +2336,17 @@ class Core:
         if net:
             net.close()
         self.sv.save()
+        if getattr(self, "hires", False):
+            try:
+                import ctypes
+                ctypes.windll.winmm.timeEndPeriod(1)
+            except Exception:
+                pass
         self.root.destroy()
 
     # --- ввід -------------------------------------------------------------------
     def on_press(self, e):
-        k = (e.keysym or "")
-        lk = k.lower()
+        lk = key_name(e)
         ch = e.char or ""
         if self.editing is not None:
             return self.edit_key(e, lk, ch)
@@ -2304,7 +2370,7 @@ class Core:
             getattr(self, "key_" + self.state, lambda n: None)(n)
 
     def on_release(self, e):
-        lk = (e.keysym or "").lower()
+        lk = key_name(e)
         a = ACT.get(lk)
         if not a and e.char:
             a = {"ф": "left", "в": "right", "ц": "jump", "і": "crouch", "ы": "crouch", "а": "fire", "у": "interact"}.get(e.char.lower())
@@ -2366,17 +2432,22 @@ class Core:
                                  image=spr[name], anchor="nw")
 
     def glow(self, kind, x, y):
-        if kind in self.glows:
+        if kind in self.glows and self.sv["fx"]:
             self.canvas.create_image(int((x - self.cam) * self.T), int(y * self.T), image=self.glows[kind], anchor="center")
 
     def draw_bg(self, theme=None):
+        self.canvas.shift = False
+        self._draw_bg(theme)
+        self.canvas.shift = True
+
+    def _draw_bg(self, theme):
         c, T = self.canvas, self.T
         b0, b1, b2 = THEMES[self.theme_i if theme is None else theme]["bg"]
-        c.create_rectangle(0, 0, self.cw, self.ch, fill=b0, outline="")
+        c.create_rectangle(0, 0, self.fw, self.ch, fill=b0, outline="")
         for factor, col, wd, gap, top in ((0.18, b1, 3, 8, 0.05), (0.4, b2, 2, 5, 0.28)):
             period = gap * T
             off = (self.cam * T * factor) % period
-            for k in range(self.cw // period + 3):
+            for k in range(self.fw // period + 3):
                 x = k * period - off
                 c.create_rectangle(x, self.ch * top, x + wd * T, self.ch, fill=col, outline="")
                 c.create_rectangle(x - T // 2, self.ch * top - T, x + wd * T + T // 2, self.ch * top, fill=col, outline="")
@@ -2478,17 +2549,24 @@ class Core:
                 q[0] += q[2] * dt
                 q[1] += q[3] * dt
                 alive.append(q)
-        self.particles = alive[-400:]
+        self.particles = alive[-200:]
 
     # --- світ ----------------------------------------------------------------------
     def draw_world(self, w, focus, names=False, smooth=False):
         """Малює рівень. focus — гравець, за яким стежить камера (для мітки «ти»)."""
+        self.canvas.shift = False
+        try:
+            self._draw_world(w, focus, names, smooth)
+        finally:
+            self.canvas.shift = True
+
+    def _draw_world(self, w, focus, names, smooth):
         c, T, z, t = self.canvas, self.T, self.z, self.clock
         sx = sy = 0
         if self.shake > 0.3:
             sx, sy = random.uniform(-self.shake, self.shake), random.uniform(-self.shake, self.shake)
         cam = self.cam
-        c0, c1 = max(0, int(cam)), min(w.W, int(cam) + VIEW_W + 2)
+        c0, c1 = max(0, int(cam)), min(w.W, int(cam) + int(self.fw / T) + 2)
         img = lambda n, x, y, ox=0, oy=0, sp=None: self.img(n, x, y, sx + ox, sy + oy, sp)
         for cy in range(w.H):
             row = w.grid[cy]
@@ -2581,7 +2659,7 @@ class Core:
         self.text(self.cw // 2, T * 1.45 + h / 2, s, "xs", TEXT, width=int(self.cw * 0.7))
 
 
-def glow_png(rgb, n=24, max_alpha=90):
+def glow_png(rgb, n=16, max_alpha=90):
     raw = bytearray()
     mid = (n - 1) / 2.0
     for y in range(n):
@@ -2647,14 +2725,19 @@ class Menus:
                 self.quit()
             else:
                 self.go(act)
+        elif n == "u" and self.upd.get("state") == "ready":
+            if relaunch():
+                self.quit()
         elif n == "esc":
             self.quit()
 
     def draw_menu(self):
         T, c, t = self.T, self.canvas, self.clock
         self.draw_bg(0)
-        for i in range(VIEW_W):
+        c.shift = False
+        for i in range(self.fw // T + 1):
             c.create_image(i * T, self.ch - T, image=self.tiles.get(0, {}).get("walltop", self.S["walltop"]), anchor="nw")
+        c.shift = True
         for x in (2, VIEW_W - 3):
             self.glow("orange", x + 0.5, 3.5)
             c.create_image(x * T, 3 * T, image=self.S["torch%d" % (int(t * 8 + x) % 2)], anchor="nw")
@@ -2675,6 +2758,12 @@ class Menus:
         self.text(T * 0.4, self.ch - T * 1.0, tr("plvl", lvl), "s", GOLD, "w")
         self.bar(T * 0.4, self.ch - T * 0.7, T * 4.4, self.ch - T * 0.35, xp / float(need))
         self.footer(tr("menu_hint"))
+        us = self.upd.get("state")
+        msg = {"checking": tr("upd_checking"), "downloading": tr("upd_down", self.upd.get("version", "")),
+               "ready": tr("upd_ready", self.upd.get("version", "")), "error": tr("upd_err")}.get(us)
+        if msg:
+            self.text(self.cw - T * 0.4, T * 0.35, msg, "xs", GREEN if us == "ready" else DIM, "e")
+        self.text(self.cw - T * 0.4, self.ch - T * 0.9, "v" + APP_VERSION, "xs", DIM, "e")
 
     # --- вибір рівня ----------------------------------------------------------------
     def key_levels(self, n):
@@ -2734,6 +2823,7 @@ class Menus:
             (tr("window_size"), tr("auto") if sv["win"] == 0 else "x%d" % sv["win"]),
             (tr("shake"), onoff(sv["shake"])), (tr("particles"), onoff(sv["fx"])),
             (tr("timer"), onoff(sv["timer"])), (tr("pname"), sv["name"]),
+            (tr("show_fps"), onoff(sv["fps"])), (tr("fps_limit"), str(sv["cap"])),
             (tr("reset_confirm") if self.reset_armed else tr("reset"), None), (tr("back"), None)]
 
     def key_settings(self, n):
@@ -2767,14 +2857,20 @@ class Menus:
                 sv["timer"] = not sv["timer"]
             elif i == 6 and n in ("enter", "space"):
                 self.start_edit(tr("pname"), sv["name"], 12, lambda s: sv.__setitem__("name", s or "Player"))
-            elif i == 7 and n in ("enter", "space"):
+            elif i == 7:
+                sv["fps"] = not sv["fps"]
+            elif i == 8:
+                caps = [30, 60, 120, 240]
+                k = caps.index(sv["cap"]) if sv["cap"] in caps else 1
+                sv["cap"] = caps[(k + d) % len(caps)]
+            elif i == 9 and n in ("enter", "space"):
                 if self.reset_armed:
                     sv.reset()
                     self.reset_armed = False
                     self.toast = (tr("on"), 1.0)
                 else:
                     self.reset_armed = True
-            elif i == 8 and n in ("enter", "space"):
+            elif i == 10 and n in ("enter", "space"):
                 self.leave_settings()
 
     def leave_settings(self):
@@ -2946,8 +3042,9 @@ class Play:
         self.jump_edge = False
 
     def cam_target(self, w, p):
-        t = p.x + p.w / 2 - VIEW_W / 2 + p.facing * 1.8
-        return max(0.0, min(w.W - VIEW_W, t))
+        vw = self.fw / float(self.T)
+        t = p.x + p.w / 2 - vw / 2 + p.facing * 1.8
+        return max(0.0, min(max(0.0, w.W - vw), t))
 
     def make_input(self):
         h, i = self.held, Input()
@@ -2970,8 +3067,28 @@ class Play:
             if getattr(self, "debug", False):
                 raise
             self.state = "menu"
-        used = int((time.perf_counter() - t0) * 1000)
-        self.root.after(max(1, 16 - used), self.tick)
+        try:
+            self.root.update_idletasks()               # змушуємо Tk намалювати кадр зараз, щоб виміряти справжню вартість
+        except Exception:
+            pass
+        t1 = time.perf_counter()
+        used = (t1 - t0) * 1000.0
+        self.ema += (used - self.ema) * 0.05
+        self.fps_n += 1
+        if t1 - self.fps_t >= 1.0:
+            self.fps_v, self.fps_n, self.fps_t = self.fps_n, 0, t1
+        # автоякість: якщо кадр стабільно дорожчий за ~18 мс — зменшуємо масштаб (менше пікселів)
+        if self.ema > 18.0 and self.z > 3 and self.state in ("play", "mp_play"):
+            self.slow += 1
+            if self.slow > 120:
+                self.slow, self.ema = 0, 8.0
+                self.sv["zcap"] = self.z - 1
+                self.apply_window()
+                self.toast = (tr("auto_q"), 3.0)
+        else:
+            self.slow = 0
+        cap = max(30, int(self.sv["cap"]))
+        self.root.after(max(1, int(1000.0 / cap - used)) if self.hires else max(1, int(8 - used)), self.tick)
 
     def update(self, dt):
         self.toast = (self.toast[0], max(0.0, self.toast[1] - dt))
@@ -3096,6 +3213,8 @@ class Play:
         else:
             self.draw_mp()
         self.draw_particles_overlay()
+        if self.sv["fps"]:
+            self.text(self.cw - self.T * 0.4, self.ch - self.T * 0.4, "%d FPS" % self.fps_v, "xs", GREEN, "e")
 
     def draw_particles_overlay(self):
         if self.state in ("menu", "upgrades", "skins", "levels", "settings", "stats", "end") and self.particles:
@@ -3228,9 +3347,9 @@ class Multi:
 
     def key_mp_connect(self, n):
         if n == "up":
-            self.sel = (self.sel - 1) % 4
+            self.sel = (self.sel - 1) % 5
         elif n == "down":
-            self.sel = (self.sel + 1) % 4
+            self.sel = (self.sel + 1) % 5
         elif n in ("enter", "space"):
             if self.sel == 0:
                 self.start_edit(tr("mp_server"), self.sv["server"], 40, lambda s: self.sv.__setitem__("server", s or "127.0.0.1:7777"))
@@ -3241,6 +3360,8 @@ class Multi:
                     self.net = NetClient()
                     self.net.connect(self.sv["server"], self.sv["name"], self.sv["skin"])
                     self.mp_msg = tr("mp_connecting")
+            elif self.sel == 3:
+                self.host_here()
             else:
                 self.mp_disconnect()
                 self.go("menu", 2)
@@ -3248,15 +3369,33 @@ class Multi:
             self.mp_disconnect()
             self.go("menu", 2)
 
+    def host_here(self):
+        """Запускає сервер на цьому комп'ютері й підключається до нього."""
+        port = DEFAULT_PORT
+        if getattr(self, "hosting", None) is None:
+            try:
+                self.hosting = server_start(port)
+            except OSError as ex:
+                if getattr(ex, "errno", 0) not in (98, 10048, 48):      # «порт зайнятий» — ймовірно, сервер уже є
+                    self.mp_msg = tr("mp_failed", ex)
+                    return
+                self.hosting = False
+        self.host_ip = local_ip()
+        self.sv["server"] = "127.0.0.1:%d" % port
+        self.mp_msg = tr("mp_hosting", self.host_ip, port)
+        self.net = NetClient()
+        self.net.connect(self.sv["server"], self.sv["name"], self.sv["skin"])
+
     def draw_mp_connect(self):
         T = self.T
         self.draw_bg(0)
         self.text(self.cw // 2, T * 1.3, tr("mp_title"), "l", GOLD)
-        rows = [(tr("mp_server"), self.sv["server"]), (tr("pname"), self.sv["name"]), (tr("mp_connect"), None), (tr("back"), None)]
-        self.draw_list([r[0] for r in rows], self.sel, T * 4.0, T * 1.3, 0.8, [r[1] for r in rows])
+        rows = [(tr("mp_server"), self.sv["server"]), (tr("pname"), self.sv["name"]), (tr("mp_connect"), None),
+                (tr("mp_host"), None), (tr("back"), None)]
+        self.draw_list([r[0] for r in rows], self.sel, T * 3.6, T * 1.2, 0.8, [r[1] for r in rows])
         if self.mp_msg:
-            self.text(self.cw // 2, T * 9.6, self.mp_msg, "s", GOLD, width=int(self.cw * 0.8))
-        self.text(self.cw // 2, T * 11.0, tr("mp_note"), "xs", DIM)
+            self.text(self.cw // 2, T * 10.0, self.mp_msg, "s", GOLD, width=int(self.cw * 0.8))
+        self.text(self.cw // 2, T * 11.4, tr("mp_help"), "xs", DIM, width=int(self.cw * 0.9))
         self.footer(tr("settings_hint"))
         if self.editing:
             self.draw_edit()
@@ -3647,6 +3786,13 @@ class Multi:
             self.draw_list([tr("resume"), tr("mp_leave")], self.sel, self.ch * 0.52, T * 1.2, 0.34)
 
     def draw_ghosts(self, mp):
+        self.canvas.shift = False
+        try:
+            self._draw_ghosts(mp)
+        finally:
+            self.canvas.shift = True
+
+    def _draw_ghosts(self, mp):
         T, cam = self.T, self.cam
         info = {p["id"]: p for p in mp["players"]}
         for gid, g in mp["ghosts"].items():
@@ -3689,12 +3835,479 @@ class Multi:
 
 
 
+# ----------------------------------------------------------------------------
+#  Сервер мультиплеєра (вбудований: --server або кнопка «Створити сервер тут»)
+# ----------------------------------------------------------------------------
+
+
+class _Self:
+    def __getattr__(self, k):
+        return globals()[k]
+
+
+pd = _Self()
+
+LOCK = threading.RLock()
+ROOMS, CONNS = {}, {}
+MAXP = {"race": 8, "pvp": 4, "coop": 4}
+NEXT_ID = [1]
+
+
+class Conn:
+    def __init__(self, sock):
+        self.sock, self.id = sock, NEXT_ID[0]
+        NEXT_ID[0] += 1
+        self.name, self.skin, self.room, self.ready = "Player", 0, None, False
+        self.pos = None
+        self.inp = pd.Input()
+        self.wl = threading.Lock()
+
+    def send(self, obj):
+        data = (json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+        with self.wl:
+            try:
+                self.sock.sendall(data)
+            except Exception:
+                pass
+
+
+class Room:
+    def __init__(self, code, host, mode, level):
+        self.code, self.host, self.mode, self.level = code, host, mode, level
+        self.members, self.state = [host], "lobby"
+        self.world, self.fin, self.cd_end, self.last_cd = None, [], 0.0, 99
+        self.t_go, self.acc, self.tick_n, self.first_fin, self.gh_t = 0.0, 0.0, 0, None, 0.0
+        self.ev = []
+
+    def info(self):
+        return {"t": "room", "code": self.code, "mode": self.mode, "level": self.level, "host": self.host.id,
+                "state": self.state, "players": [{"id": c.id, "name": c.name, "skin": c.skin,
+                                                   "ready": c.ready} for c in self.members]}
+
+    def bcast(self, obj):
+        for c in list(self.members):
+            c.send(obj)
+
+
+def clean(s, n=12):
+    s = "".join(ch for ch in str(s) if ch.isprintable())[:n].strip()
+    return s or "Player"
+
+
+def level_count(mode):
+    return len(pd.ARENAS) if mode == "pvp" else len(pd.LEVELS)
+
+
+def leave(c):
+    r = c.room
+    if r is None:
+        return
+    c.room, c.ready = None, False
+    if c in r.members:
+        r.members.remove(c)
+    if not r.members:
+        ROOMS.pop(r.code, None)
+        return
+    if r.host is c:
+        r.host = r.members[0]
+    if r.state != "lobby" and (len(r.members) < 1 or (r.mode == "pvp" and len(r.members) < 2)):
+        end_room(r, abort=True)
+    r.bcast(r.info())
+
+
+def handle(c, m):
+    t = m.get("t")
+    if t == "hello":
+        if m.get("ver") != 1:
+            c.send({"t": "err", "msg": "version"})
+        c.name, c.skin = clean(m.get("name")), int(m.get("skin", 0)) % len(pd.SKINS)
+        c.send({"t": "welcome", "id": c.id})
+    elif t == "rooms":
+        c.send({"t": "rooms", "rooms": [{"code": r.code, "mode": r.mode, "level": r.level, "n": len(r.members),
+                                         "host": r.host.name} for r in ROOMS.values()
+                                        if r.state == "lobby" and len(r.members) < MAXP[r.mode]]})
+    elif t == "create" and c.room is None:
+        mode = m.get("mode") if m.get("mode") in MAXP else "race"
+        code = "".join(random.choice("ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(4))
+        while code in ROOMS:
+            code = "".join(random.choice("ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(4))
+        lvl = max(0, min(int(m.get("level", 0)), level_count(mode) - 1))
+        r = ROOMS[code] = Room(code, c, mode, lvl)
+        c.room, c.ready = r, False
+        c.send(r.info())
+    elif t == "join" and c.room is None:
+        r = ROOMS.get(str(m.get("code", "")).upper())
+        if r is None:
+            c.send({"t": "err", "msg": "no such room"})
+        elif r.state != "lobby" or len(r.members) >= MAXP[r.mode]:
+            c.send({"t": "err", "msg": "room is full or started"})
+        else:
+            r.members.append(c)
+            c.room, c.ready = r, False
+            r.bcast(r.info())
+    elif t == "leave":
+        leave(c)
+        c.send({"t": "left"})
+    elif c.room is None:
+        return
+    elif t == "set" and c.room.host is c and c.room.state == "lobby":
+        r = c.room
+        mode = m.get("mode") if m.get("mode") in MAXP else r.mode
+        if len(r.members) > MAXP[mode]:
+            c.send({"t": "err", "msg": "too many players for this mode"})
+            return
+        r.mode, r.level = mode, max(0, min(int(m.get("level", 0)), level_count(mode) - 1))
+        for x in r.members:
+            x.ready = False
+        r.bcast(r.info())
+    elif t == "ready" and c.room.state == "lobby":
+        c.ready = bool(m.get("v"))
+        c.room.bcast(c.room.info())
+    elif t == "start" and c.room.host is c and c.room.state == "lobby":
+        r = c.room
+        if any(not x.ready for x in r.members if x is not r.host):
+            c.send({"t": "err", "msg": "not everyone is ready"})
+        elif r.mode == "pvp" and len(r.members) < 2:
+            c.send({"t": "err", "msg": "PvP needs 2+ players"})
+        else:
+            start_room(r)
+    elif t == "pos":
+        c.pos = [c.id, m.get("x", 0), m.get("y", 0), m.get("f", 1), str(m.get("a", "idle"))[:8], int(m.get("k", 0))]
+    elif t == "in":
+        k = (list(m.get("k", [])) + [0] * 7)[:7]
+        i = c.inp
+        i.left, i.right, i.jump_held, i.crouch, i.walk, i.fire, i.interact = [bool(v) for v in k]
+        if m.get("je"):
+            i.jump_edge = True
+    elif t == "fin":
+        r = c.room
+        if r.state == "play" and r.mode == "race" and all(f["id"] != c.id for f in r.fin):
+            tm = max(1.0, min(float(m.get("time", 0)), 36000.0))
+            f = {"t": "fin", "id": c.id, "name": c.name, "time": tm, "place": len(r.fin) + 1}
+            r.fin.append(f)
+            r.bcast(f)
+            if r.first_fin is None:
+                r.first_fin = time.time()
+
+
+def start_room(r):
+    r.state = "countdown"
+    r.fin, r.first_fin, r.last_cd, r.cd_end, r.ev = [], None, 99, time.time() + 3.0, []
+    plist = [{"id": c.id, "name": c.name, "skin": c.skin} for c in r.members]
+    r.order = list(r.members)
+    for c in r.members:
+        c.pos, c.inp = None, pd.Input()
+    if r.mode != "race":
+        if r.mode == "pvp":
+            rows, hints = pd.ARENAS[r.level][0](), []
+        else:
+            rows, hints = pd.level_rows(r.level)
+        r.world = pd.World(rows, hints, nplayers=len(plist), mode=r.mode)
+        for p, info in zip(r.world.players, plist):
+            p.name, p.skin = info["name"], info["skin"]
+    r.bcast({"t": "start", "mode": r.mode, "level": r.level, "players": plist, "target": pd.PVP_TARGET})
+    r.bcast(r.info())
+
+
+def end_room(r, abort=False):
+    if r.state != "lobby" and not abort:
+        rows, winner = [], None
+        if r.mode == "race":
+            for f in r.fin:
+                rows.append({"id": f["id"], "name": f["name"], "time": f["time"]})
+            done = {f["id"] for f in r.fin}
+            rows += [{"id": c.id, "name": c.name, "time": None} for c in r.order if c.id not in done]
+            winner = r.fin[0]["id"] if r.fin else None
+        elif r.mode == "pvp":
+            ps = sorted(r.world.players, key=lambda p: -p.score)
+            rows = [{"id": r.order[p.pid].id, "name": p.name, "score": p.score} for p in ps]
+            if r.world.winner is not None:
+                winner = r.order[r.world.winner].id
+        else:
+            rows = [{"id": c.id, "name": c.name, "time": round(r.world.t, 2)} for c in r.order]
+            winner = r.order[0].id if r.world.won else None
+        r.bcast({"t": "res", "mode": r.mode, "rows": rows, "winner": winner})
+    r.state, r.world = "lobby", None
+    for c in r.members:
+        c.ready = False
+    r.bcast(r.info())
+
+
+def tick_room(r, now, dt):
+    if r.state == "countdown":
+        n = int(r.cd_end - now) + 1
+        if n < r.last_cd and n > 0:
+            r.last_cd = n
+            r.bcast({"t": "cd", "n": n})
+        if now >= r.cd_end:
+            r.state = "play"
+            r.t_go = now
+            r.bcast({"t": "go"})
+            r.bcast(r.info())
+        return
+    if r.state != "play":
+        return
+    if r.mode == "race":
+        r.gh_t += dt
+        if r.gh_t > 0.066:
+            r.gh_t = 0.0
+            ps = [c.pos for c in r.members if c.pos]
+            if ps:
+                r.bcast({"t": "gh", "p": ps})
+        done = len(r.fin) >= len(r.members)
+        late = r.first_fin is not None and now - r.first_fin > 30
+        if done or late or now - r.t_go > 900:
+            end_room(r)
+        return
+    w = r.world
+    r.acc += dt
+    while r.acc >= pd.DT:
+        r.acc -= pd.DT
+        inputs = []
+        for c in r.order:
+            i = c.inp
+            snap = pd.Input()
+            snap.left, snap.right, snap.jump_held, snap.crouch = i.left, i.right, i.jump_held, i.crouch
+            snap.walk, snap.fire, snap.interact, snap.jump_edge = i.walk, i.fire, i.interact, i.jump_edge
+            i.jump_edge = False
+            inputs.append(snap if c in r.members else pd.Input())
+        w.step(inputs)
+        r.ev += w.events
+        w.events = []
+        r.tick_n += 1
+        if r.tick_n % 2 == 0:
+            r.bcast({"t": "st", "s": w.to_state(), "ev": r.ev})
+            r.ev = []
+        if w.winner is not None or w.won:
+            r.bcast({"t": "st", "s": w.to_state(), "ev": r.ev})
+            r.ev = []
+            end_room(r)
+            return
+
+
+def game_loop():
+    last = time.time()
+    while True:
+        time.sleep(1 / 120.0)
+        now = time.time()
+        dt, last = min(0.1, now - last), now
+        with LOCK:
+            for r in list(ROOMS.values()):
+                try:
+                    tick_room(r, now, dt)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    end_room(r, abort=True)
+
+
+def serve_client(sock, addr):
+    c = Conn(sock)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    buf = b""
+    try:
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                break
+            buf += data
+            if len(buf) > 1 << 20:
+                break
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                try:
+                    m = json.loads(line.decode("utf-8"))
+                    if not isinstance(m, dict):
+                        continue
+                except Exception:
+                    continue
+                with LOCK:
+                    try:
+                        handle(c, m)
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
+    except Exception:
+        pass
+    with LOCK:
+        leave(c)
+    try:
+        sock.close()
+    except Exception:
+        pass
+
+
+def server_start(port):
+    """Запускає сервер у фонових потоках. Повертає сокет або кидає OSError (порт зайнятий)."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", port))
+    srv.listen(64)
+
+    def accept_loop():
+        while True:
+            try:
+                s, a = srv.accept()
+            except Exception:
+                return
+            threading.Thread(target=serve_client, args=(s, a), daemon=True).start()
+    threading.Thread(target=game_loop, daemon=True).start()
+    threading.Thread(target=accept_loop, daemon=True).start()
+    return srv
+
+
+def server_main(port=7777):
+    server_start(port)
+    print("Pixel Dungeon server on port %d (Ctrl+C to stop)" % port)
+    while True:
+        time.sleep(3600)
+
+
+def local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+
+# ----------------------------------------------------------------------------
+#  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
+# ----------------------------------------------------------------------------
+APP_VERSION = "1.0.1"
+# Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
+# Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
+UPDATE_URL = ""
+RUNNING_UPDATED = False
+
+
+def data_dir():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    d = os.path.join(base, "PixelDungeon" if os.environ.get("APPDATA") else ".pixel_dungeon_data")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def ver_tuple(s):
+    try:
+        return tuple(int(x) for x in str(s).strip().split("."))
+    except Exception:
+        return (0,)
+
+
+def _sha256(data):
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def installed_update():
+    """Повертає (версія, шлях, код), якщо вже завантажена новіша версія й файл цілий."""
+    try:
+        d = data_dir()
+        with open(os.path.join(d, "current.json"), "r", encoding="utf-8") as f:
+            cur = json.load(f)
+        path = os.path.join(d, cur["file"])
+        with open(path, "rb") as f:
+            raw = f.read()
+        if _sha256(raw) != cur["sha256"] or ver_tuple(cur["version"]) <= ver_tuple(APP_VERSION):
+            return None
+        return cur["version"], path, raw
+    except Exception:
+        return None
+
+
+def run_installed_update():
+    """Якщо є завантажене оновлення — запускає його замість вбудованої версії."""
+    if RUNNING_UPDATED:
+        return False
+    inst = installed_update()
+    if not inst:
+        return False
+    ver, path, raw = inst
+    try:
+        code = compile(raw, path, "exec")
+        ns = {"__name__": "pixel_dungeon_updated", "__file__": path, "RUNNING_UPDATED": True}
+        exec(code, ns)
+        if "APP_VERSION" not in ns or ns["APP_VERSION"] != ver:
+            raise ValueError("version mismatch")
+    except Exception:
+        try:                                         # зіпсоване оновлення — відкочуємось на вбудовану версію
+            os.remove(os.path.join(data_dir(), "current.json"))
+        except Exception:
+            pass
+        return False
+    ns["RUNNING_UPDATED"] = True
+    ns["main"]()
+    return True
+
+
+def check_for_update(status):
+    """Фоновий потік. status — словник, який читає меню: state = off|checking|none|downloading|ready|error."""
+    if not UPDATE_URL.startswith("https://"):
+        status["state"] = "off"
+        return
+    import urllib.request
+    try:
+        status["state"] = "checking"
+        req = urllib.request.Request(UPDATE_URL, headers={"User-Agent": "PixelDungeon/" + APP_VERSION})
+        man = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8"))
+        ver = str(man["version"])
+        if ver_tuple(ver) <= ver_tuple(APP_VERSION):
+            status["state"] = "none"
+            return
+        inst = installed_update()
+        if inst and ver_tuple(inst[0]) >= ver_tuple(ver):
+            status.update(state="ready", version=inst[0])
+            return
+        if not str(man["url"]).startswith("https://"):
+            raise ValueError("insecure url")
+        status.update(state="downloading", version=ver)
+        raw = urllib.request.urlopen(urllib.request.Request(man["url"], headers={"User-Agent": "PixelDungeon"}), timeout=60).read()
+        if _sha256(raw) != str(man["sha256"]).lower():
+            raise ValueError("checksum mismatch")
+        text = raw.decode("utf-8")
+        compile(text, "update", "exec")
+        if 'APP_VERSION = "%s"' % ver not in text:
+            raise ValueError("version tag mismatch")
+        d = data_dir()
+        fn = "pixel_dungeon_%s.py" % ver
+        with open(os.path.join(d, fn), "wb") as f:
+            f.write(raw)
+        with open(os.path.join(d, "current.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": ver, "file": fn, "sha256": _sha256(raw)}, f)
+        status.update(state="ready", version=ver, notes=man.get("notes", ""))
+    except Exception as e:
+        status.update(state="error", err=str(e))
+
+
+def relaunch():
+    try:
+        if getattr(sys, "frozen", False) or "__compiled__" in globals():
+            subprocess.Popen([sys.executable] + sys.argv[1:])
+        else:
+            subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
+        return True
+    except Exception:
+        return False
+
+
+
 class App(Core, Menus, Play, Multi):
     def __init__(self):
         self.init_core()
         self.init_menus()
         self.init_multi()
         self.init_play()
+        self.upd = {"state": "off"}
+        if UPDATE_URL:
+            threading.Thread(target=check_for_update, args=(self.upd,), daemon=True).start()
 
 
 def report_crash(text):
@@ -3722,7 +4335,13 @@ def report_crash(text):
 
 def main():
     import traceback
+    if "--server" in sys.argv:
+        i = sys.argv.index("--server")
+        server_main(int(sys.argv[i + 1]) if len(sys.argv) > i + 1 and sys.argv[i + 1].isdigit() else 7777)
+        return
     try:
+        if run_installed_update():
+            return
         app = App()
         app.root.mainloop()
     except ImportError as e:
