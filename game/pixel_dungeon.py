@@ -7,7 +7,7 @@ Needs:    Python 3 with tkinter (bundled with Python on Windows and macOS;
 
 Controls / Керування:
     A D / ← →      move / рух          Space, W, ↑   jump / стрибок
-    Ctrl           crouch / присідання  Shift         walk slowly / повільна ходьба
+    Ctrl           crouch / присідання  Shift         sprint / спринт
     E              enter/leave car     F             fire (PvP) / постріл
     R              back to checkpoint  Esc           pause / пауза
     F11            fullscreen
@@ -315,7 +315,7 @@ ICON_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAsiklEQVR42sW7aZSc53Xn
 DT = 1.0 / 60.0
 GRAV, JUMP_V, RUN_V, MAX_FALL = 36.0, 14.0, 6.5, 18.0
 STAND_H, CROUCH_H = 0.85, 0.5
-CROUCH_MULT, WALK_MULT = 0.45, 0.5
+CROUCH_MULT, SPRINT_MULT = 1.0, 1.3   # у присіді біжиш з тією ж швидкістю; Shift — спринт
 BOUNCE_V = 20.0
 CAR_SPEED, CAR_ACC, CAR_HOP = 11.0, 22.0, 11.5
 EPS = 1e-4
@@ -702,8 +702,8 @@ class World:
     def control_player(self, p, inp, dt):
         d = int(bool(inp.right)) - int(bool(inp.left))
         self.set_crouch(p, bool(inp.crouch))
-        p.walk = bool(inp.walk) and not p.crouch
-        speed = RUN_V * p.speed_mult * (CROUCH_MULT if p.crouch else (WALK_MULT if p.walk else 1.0))
+        p.walk = bool(inp.walk)                      # walk = спринт (ім'я збережено для мережі)
+        speed = RUN_V * p.speed_mult * (CROUCH_MULT if p.crouch else 1.0) * (SPRINT_MULT if p.walk else 1.0)
         target = d * speed
         acc = 60.0 if (d == 0 and p.on_ground) else (50.0 if p.on_ground else 30.0)
         if abs(target - p.vx) <= acc * dt:
@@ -855,7 +855,7 @@ class World:
     def update_crumble(self, dt):
         bodies = [(p.car if p.car else p) for p in self.players if not p.dead] + self.boxes + self.cars
         for b in bodies:
-            if getattr(b, "crouch", False) or getattr(b, "walk", False):
+            if getattr(b, "crouch", False):
                 continue                                   # тихий крок не руйнує плити
             if b.on_ground:
                 cy = int(math.floor(b.y + b.h + 0.05))
@@ -1591,9 +1591,9 @@ UPGRADES = [  # id, макс. рівень, назва, опис
 ]
 
 HINT_TEXT = {
-    "move": ("← → або A D — іти. Пробіл — стрибок. Ctrl — присісти, Shift — тихо ходити.", "← → or A D to move. Space to jump. Ctrl crouches, Shift walks quietly."),
+    "move": ("← → або A D — іти. Пробіл — стрибок. Ctrl — присісти (можна бігти), Shift — спринт.", "← → or A D to move. Space to jump. Ctrl crouches (you can still run), Shift sprints."),
     "lava": ("Лава вбиває. Розбіжись і стрибни!", "Lava kills. Take a run-up and jump!"),
-    "crumble": ("Хиткі плити падають. Не зупиняйся! Shift або Ctrl — ступаєш тихо, і вони не падають.", "Crumbling tiles fall. Keep moving! Shift or Ctrl = quiet steps, they won't fall."),
+    "crumble": ("Хиткі плити падають. Не зупиняйся! У присіді ступаєш тихо, і вони не падають.", "Crumbling tiles fall. Keep moving! Crouch = quiet steps, they won't fall."),
     "box": ("Ящик можна штовхати. Підштовхни до стіни, залізь і стрибни.", "Boxes can be pushed. Shove it to the wall, climb on and jump."),
     "plate": ("Став ящик на плиту — ворота відчиняться.", "Put a box on the plate to open the gate."),
     "fire": ("Кулі летять низько. Стрибни над ними!", "Fireballs fly low. Jump over them!"),
@@ -1842,7 +1842,7 @@ def stars_of(deaths, t, par, coins, total):
 
 
 DEFAULTS = {"v": 1, "lang": None, "fullscreen": False, "win": 0, "shake": True, "fx": True, "timer": True,
-            "fps": False, "cap": 60, "zcap": 0, "name": "Player", "server": "127.0.0.1:7777", "xp": 0, "spent": 0, "up": {}, "skin": 0,
+            "fps": False, "cap": 60, "zcap": 0, "perf": 0, "name": "Player", "server": "127.0.0.1:7777", "xp": 0, "spent": 0, "up": {}, "skin": 0,
             "skins": [0], "lv": {}, "st": {}}
 STAT_KEYS = ("coins", "deaths", "stomps", "flawless", "time", "races", "race_wins", "pvp", "pvp_wins")
 
@@ -1878,7 +1878,7 @@ class Save:
         self.save()
 
     def reset(self):
-        keep = {k: self.d[k] for k in ("lang", "fullscreen", "win", "shake", "fx", "timer", "name", "server", "fps", "cap", "zcap")}
+        keep = {k: self.d[k] for k in ("lang", "fullscreen", "win", "shake", "fx", "timer", "name", "server", "fps", "cap", "zcap", "perf")}
         self.d = copy.deepcopy(DEFAULTS)
         self.d.update(keep)
         self.save()
@@ -2135,6 +2135,14 @@ STR.update({
     "mp_xp": ("Нагорода за матч: +%d досвіду", "Match reward: +%d XP"),
     "vsync": ("Англійська / Українська", "English / Ukrainian"),
     "cont": ("Продовжити гру", "Continue"),
+    "graphics": ("Графіка", "Graphics"),
+    "gfx_names": ("Висока|Середня|Низька|Мінімум", "High|Medium|Low|Minimum"),
+    "e_no_room": ("Кімнату з кодом %s не знайдено. Перевір код і те, що ви на одному сервері", "Room %s not found. Check the code and that you are on the same server"),
+    "e_full": ("Кімната повна або гра вже почалась", "Room is full or already started"),
+    "e_not_ready": ("Не всі гравці готові", "Not everyone is ready"),
+    "e_need2": ("Для PvP потрібно мінімум 2 гравці", "PvP needs at least 2 players"),
+    "e_many": ("Забагато гравців для цього режиму", "Too many players for this mode"),
+    "e_version": ("Версія гри не збігається з сервером", "Game version does not match the server"),
     "show_fps": ("Показувати FPS", "Show FPS"), "fps_limit": ("Ліміт кадрів", "Frame limit"),
     "auto_q": ("Знижено якість для плавності", "Quality lowered for smoothness"),
     "upd_checking": ("Перевірка оновлень…", "Checking for updates…"),
@@ -2165,6 +2173,12 @@ NAV = {"up": "up", "w": "up", "cyrillic_tse": "up", "down": "down", "s": "down",
 # Windows: клавіші за фізичним кодом, щоб WASD працювали в будь-якій розкладці (укр/рос/англ)
 VK = {65: "a", 68: "d", 87: "w", 83: "s", 69: "e", 70: "f", 82: "r", 32: "space",
       37: "left", 38: "up", 39: "right", 40: "down", 16: "shift_l", 17: "control_l"}
+
+
+CYR2LAT = dict(zip("йцукенгшщзфівафпролджячсмитьыэ", "qwertyuiopasdfgasdfghjklzxcvbnmsd"))
+CYR2LAT.update({"й": "q", "ц": "w", "у": "e", "к": "r", "е": "t", "н": "y", "г": "u", "ш": "i", "щ": "o", "з": "p",
+                "ф": "a", "і": "s", "ы": "s", "в": "d", "а": "f", "п": "g", "р": "h", "о": "j", "л": "k", "д": "l",
+                "я": "z", "ч": "x", "с": "c", "м": "v", "и": "b", "т": "n", "ь": "m"})
 
 
 def key_name(e):
@@ -2248,7 +2262,7 @@ class Core:
         aw, ah = (sw, sh) if fs else (sw - 40, sh - 120)
         zmax = max(2, min(8, ah // (12 * VIEW_H), 99 if fs else aw // (12 * VIEW_W)))
         win = self.sv["win"]
-        cap = self.sv["zcap"] or 99
+        cap = min(self.sv["zcap"] or 99, {0: 99, 1: 99, 2: 4, 3: 3}.get(self.sv["perf"], 99))
         if fs or win == 0:
             return max(2, min(zmax, 6 if fs else 4, cap))   # менший масштаб = менше пікселів = плавніше
         return max(2, min(win, zmax))
@@ -2266,7 +2280,7 @@ class Core:
         if z != self.z or self.canvas is None:
             self.z, self.T = z, 12 * z
             self.cw, self.ch = self.T * VIEW_W, self.T * VIEW_H
-        fw = root.winfo_screenwidth() if fs else self.cw
+        fw = root.winfo_screenwidth() if (fs and self.sv["perf"] < 3) else self.cw
         if self.canvas is None or fw != getattr(self, "fw", 0) or z != getattr(self, "z_built", 0):
             if self.canvas is not None:
                 self.canvas.destroy()
@@ -2382,8 +2396,8 @@ class Core:
         self.held.discard(a)
 
     # --- текстове поле ---------------------------------------------------------------
-    def start_edit(self, label, value, maxlen, cb, back_state=None):
-        self.editing = {"label": label, "buf": value, "max": maxlen, "cb": cb}
+    def start_edit(self, label, value, maxlen, cb, latin=False):
+        self.editing = {"label": label, "buf": value, "max": maxlen, "cb": cb, "latin": latin}
         self.held.clear()
 
     def edit_key(self, e, lk, ch):
@@ -2401,6 +2415,8 @@ class Core:
             except Exception:
                 pass
         elif ch and ch.isprintable() and len(ed["buf"]) < ed["max"]:
+            if ed.get("latin"):                            # код кімнати: українські/російські літери -> латинські за розкладкою
+                ch = CYR2LAT.get(ch.lower(), ch).upper()
             ed["buf"] += ch
 
     # --- малювання ---------------------------------------------------------------
@@ -2408,7 +2424,8 @@ class Core:
         d = max(1, self.z // 2)
         f = self.fonts[font]
         just = "center" if anchor == "center" else ("right" if anchor in ("e", "ne") else "left")
-        self.canvas.create_text(x + d, y + d, text=s, font=f, fill="#0a0814", anchor=anchor, width=width, justify=just)
+        if self.sv["perf"] == 0:                          # тінь тексту лише на «високій» графіці
+            self.canvas.create_text(x + d, y + d, text=s, font=f, fill="#0a0814", anchor=anchor, width=width, justify=just)
         self.canvas.create_text(x, y, text=s, font=f, fill=fill, anchor=anchor, width=width, justify=just)
 
     def panel(self, x0, y0, x1, y1, outline=GOLD, fill=PANEL):
@@ -2432,7 +2449,7 @@ class Core:
                                  image=spr[name], anchor="nw")
 
     def glow(self, kind, x, y):
-        if kind in self.glows and self.sv["fx"]:
+        if kind in self.glows and self.sv["fx"] and self.sv["perf"] == 0:
             self.canvas.create_image(int((x - self.cam) * self.T), int(y * self.T), image=self.glows[kind], anchor="center")
 
     def draw_bg(self, theme=None):
@@ -2444,7 +2461,7 @@ class Core:
         c, T = self.canvas, self.T
         b0, b1, b2 = THEMES[self.theme_i if theme is None else theme]["bg"]
         c.create_rectangle(0, 0, self.fw, self.ch, fill=b0, outline="")
-        for factor, col, wd, gap, top in ((0.18, b1, 3, 8, 0.05), (0.4, b2, 2, 5, 0.28)):
+        for factor, col, wd, gap, top in (((0.18, b1, 3, 8, 0.05), (0.4, b2, 2, 5, 0.28)) if self.sv["perf"] == 0 else ()):
             period = gap * T
             off = (self.cam * T * factor) % period
             for k in range(self.fw // period + 3):
@@ -2487,7 +2504,7 @@ class Core:
 
     # --- частинки ------------------------------------------------------------------
     def burst(self, x, y, colors, n, speed=4.0, up=2.0, life=0.6, size=1):
-        if not self.sv["fx"]:
+        if not self.sv["fx"] or self.sv["perf"] >= 2:
             n = max(1, n // 4)
         for _ in range(n):
             a = random.uniform(0, 2 * math.pi)
@@ -2824,6 +2841,7 @@ class Menus:
             (tr("shake"), onoff(sv["shake"])), (tr("particles"), onoff(sv["fx"])),
             (tr("timer"), onoff(sv["timer"])), (tr("pname"), sv["name"]),
             (tr("show_fps"), onoff(sv["fps"])), (tr("fps_limit"), str(sv["cap"])),
+            (tr("graphics"), pick(STR["gfx_names"]).split("|")[sv["perf"]]),
             (tr("reset_confirm") if self.reset_armed else tr("reset"), None), (tr("back"), None)]
 
     def key_settings(self, n):
@@ -2863,14 +2881,18 @@ class Menus:
                 caps = [30, 60, 120, 240]
                 k = caps.index(sv["cap"]) if sv["cap"] in caps else 1
                 sv["cap"] = caps[(k + d) % len(caps)]
-            elif i == 9 and n in ("enter", "space"):
+            elif i == 9:
+                sv["perf"] = (sv["perf"] + d) % 4
+                sv["zcap"] = 0
+                self.apply_window()
+            elif i == 10 and n in ("enter", "space"):
                 if self.reset_armed:
                     sv.reset()
                     self.reset_armed = False
                     self.toast = (tr("on"), 1.0)
                 else:
                     self.reset_armed = True
-            elif i == 10 and n in ("enter", "space"):
+            elif i == 11 and n in ("enter", "space"):
                 self.leave_settings()
 
     def leave_settings(self):
@@ -3067,24 +3089,26 @@ class Play:
             if getattr(self, "debug", False):
                 raise
             self.state = "menu"
+        t_draw = time.perf_counter()
         try:
             self.root.update_idletasks()               # змушуємо Tk намалювати кадр зараз, щоб виміряти справжню вартість
         except Exception:
             pass
         t1 = time.perf_counter()
         used = (t1 - t0) * 1000.0
+        self.prof = ((t_draw - t0) * 1000.0, (t1 - t_draw) * 1000.0)
         self.ema += (used - self.ema) * 0.05
         self.fps_n += 1
         if t1 - self.fps_t >= 1.0:
             self.fps_v, self.fps_n, self.fps_t = self.fps_n, 0, t1
-        # автоякість: якщо кадр стабільно дорожчий за ~18 мс — зменшуємо масштаб (менше пікселів)
-        if self.ema > 18.0 and self.z > 3 and self.state in ("play", "mp_play"):
+        # автоякість: якщо кадр стабільно дорожчий за ~22 мс — спрощуємо графіку на один рівень
+        if self.ema > 22.0 and self.sv["perf"] < 3:
             self.slow += 1
-            if self.slow > 120:
+            if self.slow > 60:
                 self.slow, self.ema = 0, 8.0
-                self.sv["zcap"] = self.z - 1
+                self.sv["perf"] = self.sv["perf"] + 1
                 self.apply_window()
-                self.toast = (tr("auto_q"), 3.0)
+                self.toast = (tr("auto_q") + ": " + pick(STR["gfx_names"]).split("|")[self.sv["perf"]], 3.0)
         else:
             self.slow = 0
         cap = max(30, int(self.sv["cap"]))
@@ -3214,7 +3238,14 @@ class Play:
             self.draw_mp()
         self.draw_particles_overlay()
         if self.sv["fps"]:
-            self.text(self.cw - self.T * 0.4, self.ch - self.T * 0.4, "%d FPS" % self.fps_v, "xs", GREEN, "e")
+            pr = getattr(self, "prof", (0, 0))
+            try:
+                items = len(self.canvas.find_all())
+            except Exception:
+                items = 0
+            self.text(self.cw - self.T * 0.4, self.ch - self.T * 0.4,
+                      "%d FPS | code %.0f ms | render %.0f ms | items %d | x%d %dx%d" % (
+                          self.fps_v, pr[0], pr[1], items, self.z, self.fw, self.ch), "xs", GREEN, "e")
 
     def draw_particles_overlay(self):
         if self.state in ("menu", "upgrades", "skins", "levels", "settings", "stats", "end") and self.particles:
@@ -3421,7 +3452,7 @@ class Multi:
             if act == "create":
                 self.net.send({"t": "create", "mode": "race", "level": min(self.sv.unlocked(), len(LEVELS) - 1)})
             elif act == "join":
-                self.start_edit(tr("mp_code"), "", 4, lambda s: self.net.send({"t": "join", "code": s.upper()}))
+                self.start_edit(tr("mp_code"), "", 4, lambda s: self.net.send({"t": "join", "code": s.upper().replace(" ", "")}), latin=True)
             elif act == "back":
                 self.mp_disconnect()
                 self.go("menu", 2)
@@ -3572,7 +3603,12 @@ class Multi:
             self.go("mp_rooms")
             net.send({"t": "rooms"})
         elif t == "err":
-            self.mp_msg = tr("mp_err", m.get("msg", "?"))
+            key = "e_" + str(m.get("code", ""))
+            if key in STR:
+                txt = pick(STR[key])
+                self.mp_msg = txt % m.get("arg", "") if "%s" in txt else txt
+            else:
+                self.mp_msg = tr("mp_err", m.get("msg", "?"))
         elif t == "start":
             self.mp_begin(m)
         elif t == "cd" and self.mp:
@@ -3919,7 +3955,7 @@ def handle(c, m):
     t = m.get("t")
     if t == "hello":
         if m.get("ver") != 1:
-            c.send({"t": "err", "msg": "version"})
+            c.send({"t": "err", "code": "version", "msg": "version"})
         c.name, c.skin = clean(m.get("name")), int(m.get("skin", 0)) % len(pd.SKINS)
         c.send({"t": "welcome", "id": c.id})
     elif t == "rooms":
@@ -3938,9 +3974,9 @@ def handle(c, m):
     elif t == "join" and c.room is None:
         r = ROOMS.get(str(m.get("code", "")).upper())
         if r is None:
-            c.send({"t": "err", "msg": "no such room"})
+            c.send({"t": "err", "code": "no_room", "arg": str(m.get("code", "")).upper(), "msg": "no such room"})
         elif r.state != "lobby" or len(r.members) >= MAXP[r.mode]:
-            c.send({"t": "err", "msg": "room is full or started"})
+            c.send({"t": "err", "code": "full", "msg": "room is full or started"})
         else:
             r.members.append(c)
             c.room, c.ready = r, False
@@ -3954,7 +3990,7 @@ def handle(c, m):
         r = c.room
         mode = m.get("mode") if m.get("mode") in MAXP else r.mode
         if len(r.members) > MAXP[mode]:
-            c.send({"t": "err", "msg": "too many players for this mode"})
+            c.send({"t": "err", "code": "many", "msg": "too many players for this mode"})
             return
         r.mode, r.level = mode, max(0, min(int(m.get("level", 0)), level_count(mode) - 1))
         for x in r.members:
@@ -3966,9 +4002,9 @@ def handle(c, m):
     elif t == "start" and c.room.host is c and c.room.state == "lobby":
         r = c.room
         if any(not x.ready for x in r.members if x is not r.host):
-            c.send({"t": "err", "msg": "not everyone is ready"})
+            c.send({"t": "err", "code": "not_ready", "msg": "not everyone is ready"})
         elif r.mode == "pvp" and len(r.members) < 2:
-            c.send({"t": "err", "msg": "PvP needs 2+ players"})
+            c.send({"t": "err", "code": "need2", "msg": "PvP needs 2+ players"})
         else:
             start_room(r)
     elif t == "pos":
@@ -4178,7 +4214,7 @@ def local_ip():
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""

@@ -1,8 +1,8 @@
 {
-  "version": "1.0.1",
+  "version": "1.0.2",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "a79e8a49d7fcb576ce15e761c5caf467b35108a5dab7bf4e2e612e4a387ed254"
+    "pixel_dungeon.py": "63e20c8ee04c4abb0ece24c7d0f2cf46b8d6f62123b279513e1747a2aa094c7e"
   },
-  "notes": "Плавніша гра: FPS, авто-якість"
+  "notes": "Спринт на Shift, графіка, виправлено код кімнати"
 }
