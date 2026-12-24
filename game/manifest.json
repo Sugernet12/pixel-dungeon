@@ -1,8 +1,8 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.3",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "63e20c8ee04c4abb0ece24c7d0f2cf46b8d6f62123b279513e1747a2aa094c7e"
+    "pixel_dungeon.py": "dab737cbd9137e6668c9c6f23fef2b2642bc932c943294cd4b07a8c0d43030a1"
   },
-  "notes": "Спринт на Shift, графіка, виправлено код кімнати"
+  "notes": "Швидше малювання (менше лагів), F4 - тест швидкості"
 }

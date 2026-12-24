@@ -2239,7 +2239,8 @@ class Core:
         self.held, self.pending, self.jump_edge = set(), {}, False
         self.editing = None
         self.theme_i = 0
-        self.skin_cache, self.tiles = {}, {}
+        self.skin_cache, self.tiles, self.runs = {}, {}, {}
+        self.bench_txt, self.bench_t = "", 0.0
         self.particles, self.shake, self.toast = [], 0.0, ("", 0.0)
         self.cam, self.clock, self.last = 0.0, 0.0, time.perf_counter()
         self.apply_window(first=True)
@@ -2292,7 +2293,7 @@ class Core:
             root.configure(bg=BG)
             self.S = build_sprites(tk, root, z)
             self.skin_cache.clear()
-            self.tiles = {}
+            self.tiles, self.runs = {}, {}
             self.glows = {}
             for kind, rgb in (("orange", (255, 159, 28)), ("purple", (179, 136, 255))):
                 try:
@@ -2341,6 +2342,49 @@ class Core:
             self.skin_cache["sil"] = build_skin(self.tk, self.root, self.z, SILHOUETTE)
         return self.skin_cache["sil"]
 
+    def run_image(self, names):
+        """Склеює ряд суцільних клітинок у ОДНУ картинку: менше об'єктів на канві = швидше малювання."""
+        key = (self.theme_i, self.z, names)
+        if key in self.runs:
+            return self.runs[key]
+        im = None
+        try:
+            T = self.T
+            im = self.tk.PhotoImage(master=self.root, width=T * len(names), height=T)
+            th = self.tiles.get(self.theme_i, {})
+            for k, n in enumerate(names):
+                src = th.get(n) or self.S[n]
+                im.tk.call(im.name, "copy", src.name, "-to", k * T, 0)
+        except Exception:
+            im = None
+        self.runs[key] = im
+        return im
+
+    def run_bench(self):
+        """F4: міряє, скільки мс Tk малює 200 прямокутників / суцільних / прозорих картинок."""
+        c, T, res = self.canvas, self.T, []
+        c.shift = False
+
+        def t(label, fn):
+            tt = []
+            for _ in range(4):
+                c.delete("all")
+                fn()
+                t0 = time.perf_counter()
+                self.root.update_idletasks()
+                tt.append((time.perf_counter() - t0) * 1000.0)
+            res.append("%s %.0f" % (label, sum(tt[1:]) / 3.0))
+        pos = lambda i: ((i % 20) * T, (i // 20) * T)
+        try:
+            t("rect", lambda: [c.create_rectangle(pos(i)[0], pos(i)[1], pos(i)[0] + T - 2, pos(i)[1] + T - 2, fill="#335", outline="") for i in range(200)])
+            t("opaque", lambda: [c.create_image(pos(i)[0], pos(i)[1], image=self.S["wall"], anchor="nw") for i in range(200)])
+            t("alpha", lambda: [c.create_image(pos(i)[0], pos(i)[1], image=self.S["coin0"], anchor="nw") for i in range(200)])
+        except Exception as ex:
+            res.append("err %s" % ex)
+        c.shift = True
+        self.bench_txt = "bench ms/200: %s | Tk %s | %dx%d" % (", ".join(res), self.tk.TkVersion, self.fw, self.ch)
+        self.bench_t = self.clock + 25
+
     def toggle_fullscreen(self):
         self.sv["fullscreen"] = not self.sv["fullscreen"]
         self.apply_window()
@@ -2366,6 +2410,9 @@ class Core:
             return self.edit_key(e, lk, ch)
         if lk == "f11" or (lk == "return" and (getattr(e, "state", 0) & 0x8)):
             self.toggle_fullscreen()
+            return
+        if lk == "f4":
+            self.run_bench()
             return
         a = ACT.get(lk)
         if not a and ch:
@@ -2585,11 +2632,29 @@ class Core:
         cam = self.cam
         c0, c1 = max(0, int(cam)), min(w.W, int(cam) + int(self.fw / T) + 2)
         img = lambda n, x, y, ox=0, oy=0, sp=None: self.img(n, x, y, sx + ox, sy + oy, sp)
+        done = set()
+        for cy in range(w.H):                               # суцільні стіни: ряди клітинок = одна картинка
+            row = w.grid[cy]
+            cx = c0
+            while cx < c1:
+                if row[cx] != "#":
+                    cx += 1
+                    continue
+                names, k = [], cx
+                while k < c1 and row[k] == "#" and len(names) < 8:
+                    names.append("walltop" if (cy > 0 and w.tile(k, cy - 1) not in "#=D") else "wall")
+                    k += 1
+                im = self.run_image(tuple(names))
+                if im is not None:
+                    c.create_image(int(round((cx - cam) * T + sx)), int(round(cy * T + sy)), image=im, anchor="nw")
+                    for q in range(cx, k):
+                        done.add((q, cy))
+                cx = k
         for cy in range(w.H):
             row = w.grid[cy]
             for cx in range(c0, c1):
                 ch = row[cx]
-                if ch == " ":
+                if ch == " " or (cx, cy) in done:
                     continue
                 if ch == "#":
                     above = w.tile(cx, cy - 1)
@@ -3237,6 +3302,8 @@ class Play:
         else:
             self.draw_mp()
         self.draw_particles_overlay()
+        if self.bench_t > self.clock:
+            self.text(self.cw // 2, self.ch - self.T * 1.2, self.bench_txt, "xs", GOLD, width=int(self.cw * 0.95))
         if self.sv["fps"]:
             pr = getattr(self, "prof", (0, 0))
             try:
@@ -3244,7 +3311,7 @@ class Play:
             except Exception:
                 items = 0
             self.text(self.cw - self.T * 0.4, self.ch - self.T * 0.4,
-                      "%d FPS | code %.0f ms | render %.0f ms | items %d | x%d %dx%d" % (
+                      "%d FPS | code %.0f ms | render %.0f ms | items %d | x%d %dx%d | F4=bench" % (
                           self.fps_v, pr[0], pr[1], items, self.z, self.fw, self.ch), "xs", GREEN, "e")
 
     def draw_particles_overlay(self):
@@ -4214,7 +4281,7 @@ def local_ip():
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
