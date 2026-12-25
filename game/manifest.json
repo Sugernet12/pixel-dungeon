@@ -1,8 +1,8 @@
 {
-  "version": "1.0.3",
+  "version": "1.0.4",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "dab737cbd9137e6668c9c6f23fef2b2642bc932c943294cd4b07a8c0d43030a1"
+    "pixel_dungeon.py": "d6c95a6a38a8243cd30aa022b5288e39c36bb9da86fb8a792d49b1d18e9748ae"
   },
-  "notes": "Швидше малювання (менше лагів), F4 - тест швидкості"
+  "notes": "40+ скінів (більше фурі), 80 рівнів, зміна клавіш, LAN-пошук ігор, іконка"
 }
