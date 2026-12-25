@@ -1,8 +1,8 @@
 {
-  "version": "1.0.4",
+  "version": "1.0.5",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "d6c95a6a38a8243cd30aa022b5288e39c36bb9da86fb8a792d49b1d18e9748ae"
+    "pixel_dungeon.py": "6a2f652dae45852cac72610815de979314b2e2429f81c4d1a93c41cc4bc197b3"
   },
-  "notes": "40+ скінів (більше фурі), 80 рівнів, зміна клавіш, LAN-пошук ігор, іконка"
+  "notes": "Мультиплеєр: Створити кімнату / Приєднатися з автопошуком (LAN, Radmin VPN)"
 }

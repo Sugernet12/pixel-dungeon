@@ -3025,8 +3025,12 @@ STR.update({
     "ctl_hint": ("↑ ↓ дія · ← → слот · Enter — змінити · Backspace — прибрати · Esc — назад",
                  "↑ ↓ action · ← → slot · Enter change · Backspace clear · Esc back"),
     "press_key_full": ("Натисни нову клавішу (Esc — скасувати)", "Press the new key (Esc to cancel)"),
-    "mp_help": ("Одна мережа (Wi-Fi/LAN): один тисне «Створити сервер», решта бачить його гру в списку нижче й тисне Enter — IP вводити не треба. Через інтернет: Radmin VPN / Hamachi або відкритий порт 7777.",
-                "Same Wi-Fi/LAN: one player hosts, the others see the game in the list below and press Enter, no IP needed. Over the internet: Radmin VPN / Hamachi or forward port 7777."),
+    "mp_help": ("Одна мережа (Wi-Fi/LAN): один тисне «Створити кімнату», решта — «Приєднатися»: гра знайдеться сама. Через інтернет усі заходять в одну мережу Radmin VPN.",
+                "Same Wi-Fi/LAN: one player presses Create room, the others press Join and the game is found automatically. Over the internet everyone joins the same Radmin VPN network."),
+    "mp_create_room": ("Створити кімнату", "Create room"), "mp_join_search": ("Приєднатися (автопошук)", "Join (auto search)"),
+    "mp_manual": ("Ввести IP вручну", "Enter IP manually"), "mp_searching": ("Шукаю кімнати", "Searching for rooms"),
+    "mp_vpn_help": ("Усі гравці мають бути в одній мережі: Wi-Fi/LAN або Radmin VPN (одна мережа, однакові пароль). Хост має спочатку створити кімнату.",
+                    "Everyone must be on the same network: Wi-Fi/LAN or Radmin VPN (same network). The host creates a room first."),
     "mp_lan_game": ("Гра в мережі: %s", "LAN game: %s"),
     "mp_lan_none": ("Шукаю ігри в локальній мережі… (Windows може спитати про брандмауер — дозволь)",
                     "Looking for LAN games… (Windows may ask about the firewall: allow it)"),
@@ -4186,7 +4190,7 @@ class Play:
         self.toast = (self.toast[0], max(0.0, self.toast[1] - dt))
         if self.state == "play":
             self.update_play(dt)
-        elif self.state == "mp_play" or self.state in ("mp_connect", "mp_rooms", "mp_room", "mp_results"):
+        elif self.state == "mp_play" or self.state in ("mp_start", "mp_search", "mp_connect", "mp_rooms", "mp_room", "mp_results"):
             self.update_mp(dt)
         elif self.state == "clear":
             self.update_particles(dt, self.world)
@@ -4435,11 +4439,83 @@ class Multi:
 
     # --- підключення --------------------------------------------------------------------
     def mp_open(self):
+        self.auto_create = False
         if self.net is not None and self.net.status == "ok" and self.net.my_id is not None:
             self.go("mp_rooms")
             self.net.send({"t": "rooms"})
         else:
-            self.go("mp_connect", 2)
+            self.go("mp_start", 0)
+
+    # --- простий вхід: «Створити кімнату» / «Приєднатися» (авто-пошук) --------------------------
+    def key_mp_start(self, n):
+        if n == "up":
+            self.sel = (self.sel - 1) % 5
+        elif n == "down":
+            self.sel = (self.sel + 1) % 5
+        elif n in ("enter", "space"):
+            if self.sel == 0:
+                self.auto_create = True
+                self.host_here()
+            elif self.sel == 1:
+                self.mp_msg = ""
+                self.search_t = 0.0
+                self.go("mp_search", 0)
+            elif self.sel == 2:
+                self.start_edit(tr("pname"), self.sv["name"], 12, lambda s: self.sv.__setitem__("name", s or "Player"))
+            elif self.sel == 3:
+                self.go("mp_connect", 2)
+            else:
+                self.go("menu", 2)
+        elif n == "esc":
+            self.go("menu", 2)
+
+    def draw_mp_start(self):
+        T = self.T
+        self.draw_bg(0)
+        self.text(self.cw // 2, T * 1.3, tr("mp_title"), "l", GOLD)
+        rows = [(tr("mp_create_room"), None), (tr("mp_join_search"), None), (tr("pname"), self.sv["name"]),
+                (tr("mp_manual"), None), (tr("back"), None)]
+        self.draw_list([r[0] for r in rows], self.sel, T * 3.6, T * 1.3, 0.8, [r[1] for r in rows])
+        if self.mp_msg:
+            self.text(self.cw // 2, T * 10.0, self.mp_msg, "s", GOLD, width=int(self.cw * 0.8))
+        self.text(self.cw // 2, T * 11.4, tr("mp_help"), "xs", DIM, width=int(self.cw * 0.9))
+        self.footer(tr("settings_hint"))
+        if self.editing:
+            self.draw_edit()
+
+    def key_mp_search(self, n):
+        lan = self.lan_list()
+        if n == "up" and lan:
+            self.sel = (self.sel - 1) % (len(lan) + 1)
+        elif n == "down" and lan:
+            self.sel = (self.sel + 1) % (len(lan) + 1)
+        elif n in ("enter", "space") and self.sel < len(lan):
+            self.connect_lan(lan[self.sel])
+        elif n in ("enter", "space") or n == "esc":
+            self.mp_disconnect()
+            self.go("mp_start", 1)
+
+    def connect_lan(self, item):
+        ip, port, name = item
+        self.sv["server"] = "%s:%d" % (ip, port)
+        self.net = NetClient()
+        self.net.connect(self.sv["server"], self.sv["name"], self.sv["skin"])
+        self.mp_msg = tr("mp_connecting")
+
+    def draw_mp_search(self):
+        T = self.T
+        self.draw_bg(0)
+        lan = self.lan_list()
+        self.text(self.cw // 2, T * 1.3, tr("mp_join_search").upper(), "l", GOLD)
+        dots = "." * (1 + int(self.clock * 2) % 3)
+        if not lan:
+            self.text(self.cw // 2, T * 5.0, tr("mp_searching") + dots, "m", TEXT)
+            self.text(self.cw // 2, T * 7.0, tr("mp_vpn_help"), "xs", DIM, width=int(self.cw * 0.85))
+        rows = [(tr("mp_lan_game") % name, ip) for ip, port, name in lan] + [(tr("back"), None)]
+        self.draw_list([r[0] for r in rows], min(self.sel, len(rows) - 1) if lan else len(rows) - 1, T * 3.6, T * 1.2, 0.8, [r[1] for r in rows])
+        if self.mp_msg:
+            self.text(self.cw // 2, T * 10.4, self.mp_msg, "s", GOLD, width=int(self.cw * 0.8))
+        self.footer(tr("mp_lobby_hint"))
 
     def mp_disconnect(self):
         if self.net:
@@ -4647,12 +4723,17 @@ class Multi:
     # --- повідомлення від сервера ---------------------------------------------------------------
     def update_mp(self, dt):
         net = self.net
+        if self.state == "mp_search" and net is None:
+            lan = self.lan_list()
+            self.search_t = getattr(self, "search_t", 0.0) + dt
+            if lan and self.search_t > 0.6:                  # знайшли — підключаємось самі
+                self.connect_lan(lan[0])
         if net is None:
             if self.state in ("mp_rooms", "mp_room", "mp_play"):
                 self.mp = self.room = None
-                self.go("mp_connect", 2)
+                self.go("mp_start", 0)
             return
-        if self.state == "mp_connect":
+        if self.state in ("mp_connect", "mp_start", "mp_search"):
             if net.status == "failed":
                 self.mp_msg, self.net = tr("mp_failed", net.err), None
                 return
@@ -4676,6 +4757,9 @@ class Multi:
             self.mp_msg = ""
             self.go("mp_rooms")
             net.send({"t": "rooms"})
+            if getattr(self, "auto_create", False):          # «Створити кімнату»: одразу створюємо
+                self.auto_create = False
+                net.send({"t": "create", "mode": "race", "level": min(self.sv.unlocked(), len(LEVELS) - 1)})
         elif t == "rooms":
             self.rooms = m["rooms"]
             self.sel = min(self.sel, len(self.rooms_rows()) - 1) if self.state == "mp_rooms" else self.sel
@@ -4718,7 +4802,7 @@ class Multi:
         elif t == "_lost":
             self.mp_disconnect()
             self.mp_msg = tr("mp_lost")
-            self.go("mp_connect", 2)
+            self.go("mp_start", 0)
 
     # --- початок матчу -----------------------------------------------------------------------------
     def mp_begin(self, m):
@@ -5279,9 +5363,11 @@ def lan_beacon(port):
         return
     while True:
         targets = ["255.255.255.255", "127.0.0.1"]
-        ip = local_ip()
-        if ip.count(".") == 3 and not ip.startswith("127."):
-            targets.append(ip.rsplit(".", 1)[0] + ".255")
+        for ip in local_ips():                 # усі адаптери, зокрема Radmin VPN (26.x) і Hamachi (25.x)
+            if ip.startswith("127."):
+                continue
+            first = ip.split(".")[0]
+            targets.append("%s.255.255.255" % first if first in ("25", "26") else ip.rsplit(".", 1)[0] + ".255")
         for t in targets:
             try:
                 u.sendto(msg, (t, LAN_BEACON_PORT))
@@ -5317,6 +5403,19 @@ def server_main(port=7777):
         time.sleep(3600)
 
 
+def local_ips():
+    ips = set()
+    try:
+        ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
+    except Exception:
+        pass
+    try:
+        ips.add(local_ip())
+    except Exception:
+        pass
+    return sorted(i for i in ips if i.count(".") == 3)
+
+
 def local_ip():
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -5332,7 +5431,7 @@ def local_ip():
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
