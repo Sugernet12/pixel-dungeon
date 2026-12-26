@@ -1,8 +1,8 @@
 {
-  "version": "1.2.1",
+  "version": "1.2.2",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "0c4ee1f3fe441f8fcce57894d185f81eb7d5b2c5084ecc31e0cbad489d634bae"
+    "pixel_dungeon.py": "d07b6bb1058336f8116dc4790fc3f4b6d6266036cf8214046225456ac59c04be"
   },
-  "notes": "1.2.1: виправлено звук в exe"
+  "notes": "1.2.2: новий аудіо-рушій і музика"
 }

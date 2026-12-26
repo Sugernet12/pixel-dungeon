@@ -1148,275 +1148,287 @@ def _sfx_defs():
     }
 
 
-# назва -> (bpm, тоніка MIDI, прогресія [(корінь, мажор?)], ритм, ударні, сід)
+# назва -> (bpm, тоніка MIDI, 8-тактова прогресія [(корінь, 'm'/'M')], густина, сід)
 _TRACKS = {
-    "menu": (92, 57, [(0, 0), (8, 1), (3, 1), (10, 1)], False, 11),
-    "play_a": (128, 50, [(0, 0), (5, 0), (8, 1), (7, 1)], True, 22),
-    "play_b": (140, 52, [(0, 0), (8, 1), (10, 1), (7, 0)], True, 33),
-    "boss": (160, 48, [(0, 0), (1, 1), (0, 0), (7, 1)], True, 44),
+    "menu": (92, 57, [(0, "m"), (8, "M"), (3, "M"), (10, "M"), (0, "m"), (5, "m"), (8, "M"), (7, "M")], 0, 11),
+    "play_a": (132, 50, [(0, "m"), (10, "M"), (8, "M"), (10, "M"), (0, "m"), (3, "M"), (5, "m"), (7, "M")], 1, 22),
+    "play_b": (144, 52, [(0, "m"), (8, "M"), (3, "M"), (7, "M"), (0, "m"), (8, "M"), (5, "m"), (7, "M")], 1, 33),
+    "boss": (164, 48, [(0, "m"), (1, "M"), (0, "m"), (7, "M"), (0, "m"), (8, "M"), (5, "m"), (7, "M")], 2, 44),
 }
 _MINOR = [0, 2, 3, 5, 7, 8, 10]
+_RHY = [[4, 2, 2, 4, 4], [2, 2, 2, 2, 4, 4], [6, 2, 4, 4], [3, 3, 2, 4, 4], [2, 2, 4, 2, 2, 4],
+        [8, 4, 4], [4, 4, 2, 2, 2, 2], [2, 2, 2, 2, 2, 2, 2, 2]]
 
 
 def _render_track(name):
-    bpm, key, prog, drums, seed = _TRACKS[name]
+    bpm, key, prog, dens, seed = _TRACKS[name]
     rng = random.Random(seed)
-    step = int(A_SR * 30.0 / bpm)            # одна восьма
+    st = int(A_SR * 15.0 / bpm)                  # одна шістнадцята
     bars = 16
-    total = step * 8 * bars
-    buf = [0.0] * (total + step * 2)
-    # дві фрази мелодії (по 2 такти = 16 кроків); A A B A' по 4 такти прогресії
-    def phrase(chords):
-        deg, notes = 4, []
-        for s in range(16):
-            ch = chords[s // 8]
-            tones = [(ch[0] + t) for t in ((0, 4, 7) if ch[1] else (0, 3, 7))]
-            if s % 4 == 0 or rng.random() > 0.3:
-                if s % 4 == 0:
-                    base = key + 12 + ch[0] + rng.choice((0, 7, 12 if ch[1] else 3)) % 12
-                    m = base
-                    deg = 4
-                else:
-                    deg = max(0, min(9, deg + rng.choice((-2, -1, -1, 1, 1, 2))))
-                    m = key + 12 + _MINOR[deg % 7] + 12 * (deg // 7)
-                notes.append(m)
+    total = st * 16 * bars
+    buf = [0.0] * (total + st * 8)
+    pitch = lambda d: key + 12 + _MINOR[d % 7] + 12 * (d // 7)
+
+    def chord_pcs(ch):
+        return {(key + ch[0] + t) % 12 for t in ((0, 4, 7) if ch[1] == "M" else (0, 3, 7))}
+
+    def snap(d, ch):
+        pcs = chord_pcs(ch)
+        for k in (0, 1, -1, 2, -2, 3, -3):
+            if pitch(d + k) % 12 in pcs:
+                return d + k
+        return d
+
+    def bar_notes(ch, d, last=False):
+        notes, t = [], 0
+        for dur in rng.choice(_RHY):
+            if t == 0 or (dur >= 4 and rng.random() < 0.6):
+                d = snap(d, ch)
             else:
-                notes.append(None)
-        return notes
-    pa = [phrase([prog[0], prog[1]]), phrase([prog[2], prog[3]])]
-    pb = [phrase([prog[0], prog[1]]), phrase([prog[2], prog[3]])]
-    bass_pat = [0, 0, 12, 0, 0, 7, 12, 0]
+                r = rng.random()
+                d += rng.choice((-1, 1)) * (1 if r < 0.6 else 2 if r < 0.85 else rng.choice((3, 4)))
+            d = max(2, min(12, d))
+            if rng.random() < 0.12 and t:
+                notes.append((t, dur, None))
+            else:
+                notes.append((t, dur, pitch(d)))
+            t += dur
+        if last:
+            notes[-1] = (notes[-1][0], notes[-1][1], pitch(0 if rng.random() < 0.7 else 4))
+        return notes, d
+
+    # мелодія: 4-тактова фраза A (з варіацією), фраза B; кожні 8 тактів — нова тема
+    melody = {}
+    for sect in range(2):
+        d = 7 if sect == 0 else 9
+        motif, d1 = bar_notes(prog[0], d)
+        ph = [motif]
+        for b in range(1, 8):
+            if b in (1, 5):
+                # відповідь: той самий ритм, інша висота
+                n2 = []
+                for (t, dur, m) in motif:
+                    n2.append((t, dur, None if m is None else m + rng.choice((-2, -1, 2))))
+                ph.append(n2)
+            else:
+                nb, d1 = bar_notes(prog[b], d1, last=(b == 7))
+                ph.append(nb)
+        for b in range(8):
+            melody[sect * 8 + b] = ph[b]
+    bass_pat = {0: [0, 0, 12, 0, 7, 0, 12, 0], 1: [0, 0, 12, 0, 0, 7, 12, 7], 2: [0, 12, 0, 12, 7, 12, 0, 12]}[dens]
     for bar in range(bars):
-        root, major = prog[bar % 4]
-        chord = (0, 4, 7) if major else (0, 3, 7)
-        o0 = bar * 8 * step
-        sect = bar // 4
+        ch = prog[bar % 8]
+        root = ch[0]
+        tones = (0, 4, 7) if ch[1] == "M" else (0, 3, 7)
+        o0 = bar * 16 * st
+        # бас (восьмі)
         for s in range(8):
-            o = o0 + s * step
-            # бас
-            bm = key - 12 + root + (bass_pat[s] if drums else (7 if s == 3 else 0))
-            _add(buf, o, _tri(_freq(bm), int(step * 0.95), 0.42, 0.4))
-            # арпеджіо
-            am = key + 12 + root + chord[s % 3] + (12 if s % 6 >= 3 else 0)
-            _add(buf, o, _sq(_freq(am), int(step * 0.8), 0.07 if drums else 0.09, 0.125, 0.7))
-            # ударні
-            if drums:
-                if s in (0, 4) or (name == "boss" and s in (3, 7)):
-                    _add(buf, o, _tri(150, int(step * 0.6), 0.5, 0.9, 45))
-                if s in (2, 6):
-                    _add(buf, o, _noise(int(step * 0.5), 0.22, 1.0, 2))
-                if s % 2 == 1:
-                    _add(buf, o, _noise(int(step * 0.18), 0.1, 1.0, 1))
-        # мелодія
-        ph = pb if sect == 2 else pa
-        notes = ph[(bar % 4) // 2]
-        # кожні 2 такти — фраза з 16 кроків; рендеримо при парному такті
-        if bar % 2 == 0:
-            for s, m in enumerate(notes):
-                if m is None:
-                    continue
-                ln = 1
-                while s + ln < 16 and notes[s + ln] is None and ln < 3:
-                    ln += 1
-                o = o0 + s * step
-                _add(buf, o, _sq(_freq(m), int(step * (ln * 0.92)), 0.17 if drums else 0.14, 0.25, 0.5))
+            bm = key - 12 + root + bass_pat[s]
+            _add(buf, o0 + s * 2 * st, _tri(_freq(bm), int(st * 1.8), 0.4, 0.3))
+        # арпеджіо
+        step = 2 if dens == 0 else 1
+        for s in range(0, 16, step):
+            seq = (0, 1, 2, 1) if (s // step) % 4 != 3 else (0, 2, 1, 2)
+            am = key + 12 + root + tones[seq[(s // step) % 4] % 3] + (12 if (s // step) % 8 >= 4 else 0)
+            _add(buf, o0 + s * st, _sq(_freq(am), int(st * step * 0.85), 0.05 if dens else 0.08, 0.125, 0.7))
+        # ударні
+        if dens:
+            for s in range(16):
+                o = o0 + s * st
+                if s in (0, 8) or (s in (6, 10) and dens == 2) or (s == 14 and bar % 2):
+                    _add(buf, o, _tri(160, int(st * 2.2), 0.5, 0.9, 45))
+                if s in (4, 12):
+                    _add(buf, o, _noise(int(st * 2.2), 0.2, 1.0, 2) + [])
+                if s % 2 == 0:
+                    _add(buf, o, _noise(int(st * 0.7), 0.07 if s % 4 else 0.1, 1.0, 1))
+                if bar % 4 == 3 and s >= 12:
+                    _add(buf, o, _noise(int(st * 0.9), 0.14, 1.0, 2))
+        # мелодія + ехо
+        for (t, dur, m) in melody[bar]:
+            if m is None:
+                continue
+            n = int(st * dur * 0.93)
+            note = _sq(_freq(m), n, 0.16 if dens else 0.13, 0.25 if dens < 2 else 0.5, 0.45)
+            _add(buf, o0 + t * st, note)
+            _add(buf, o0 + (t + 3) * st, [x * 0.3 for x in note])
         time.sleep(0.001)
     peak = max(1e-6, max(abs(v) for v in buf))
-    k = 118.0 / max(peak, 1.0) if peak > 1.0 else 118.0
-    return bytes(max(0, min(255, int(128 + v * k))) for v in buf[:total])
+    k = 26000.0 / max(peak, 0.8)
+    return _pack16([int(v * k) for v in buf[:total]])
 
 
-def _wav_bytes(samples):
-    n = len(samples)
-    hdr = b"RIFF" + struct.pack("<I", 36 + n) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, A_SR, A_SR, 1, 8)
-    return hdr + b"data" + struct.pack("<I", n) + bytes(samples)
+def _pack16(ints):
+    out = []
+    for i in range(0, len(ints), 16384):
+        c = ints[i:i + 16384]
+        out.append(struct.pack("<%dh" % len(c), *c))
+    return b"".join(out)
 
 
-def _sfx_bytes(sig):
-    return bytes(max(0, min(255, int(128 + v * 120))) for v in sig)
+def _sfx_arr(sig):
+    return _pack16([max(-32000, min(32000, int(v * 40000))) for v in sig])
 
 
 class Audio:
-    """Керує звуками та музикою. Усі помилки ковтаються: звук ніколи не повинен ламати гру."""
+    """Власний міксер: музика + звуки змішуються в потоці й грають через winmm waveOut (без файлів, без MCI).
+    Усі помилки ковтаються: звук ніколи не повинен ламати гру."""
     SFX_GAP = 0.04
 
     def __init__(self, sv):
         self.sv = sv
-        self.mci = None
         self.ok = False
-        self.want = None            # яку музику треба грати
-        self.cur = None             # яка грає
-        self.files = {}             # ім'я -> шлях до WAV (коли готово)
-        self.opened = set()
-        self.last = {}
-        self.vols = (-1, -1)
-        self.poll_t = 0.0
-        self.pending = []
         self.err = None
+        self.stop = False
+        self.want = None
+        self.cur = None
+        self.mus = None
+        self.mpos = 0
+        self.tracks = {}
+        self.sfxd = {}
+        self.voices = []
+        self.last = {}
+        self.running = False
         try:
             if sys.platform != "win32" or os.environ.get("PD_NOSOUND"):
                 return
             import ctypes
             self.ctypes = ctypes
-            self.mci = ctypes.windll.winmm.mciSendStringW
             self.ok = True
-            threading.Thread(target=self._boot, daemon=True).start()
+            threading.Thread(target=self._gen, daemon=True).start()
+            threading.Thread(target=self._mix, daemon=True).start()
         except Exception as e:
             self.err = e
             self.ok = False
 
-    # --- підготовка файлів (у потоці) ------------------------------------------------
-    def _dir(self):
-        base = os.environ.get("TEMP") or os.environ.get("TMP") or os.path.expanduser("~")
-        d = os.path.join(base, "PixelDungeonAudio_" + A_VER)
-        os.makedirs(d, exist_ok=True)
-        return d
-
-    def _boot(self):
+    def _gen(self):
         try:
-            d = self._dir()
-            order = ["menu"]
             for name, sig in _sfx_defs().items():
-                p = os.path.join(d, "s_%s.wav" % name)
-                if not os.path.exists(p):
-                    with open(p, "wb") as f:
-                        f.write(_wav_bytes(_sfx_bytes(sig)))
-                self.files["s_" + name] = p
-            for name in order + [t for t in _TRACKS if t != "menu"]:
-                p = os.path.join(d, "m_%s.wav" % name)
-                if not os.path.exists(p):
-                    data = _render_track(name)
-                    tmp = p + ".tmp"
-                    with open(tmp, "wb") as f:
-                        f.write(_wav_bytes(data))
-                    os.replace(tmp, p)
-                self.files["m_" + name] = p
+                self.sfxd[name] = _sfx_arr(sig)
+            for name in _TRACKS:
+                self.tracks[name] = _render_track(name)
         except Exception as e:
             import traceback
-            self.err = "%s %s" % (e, traceback.format_exc().splitlines()[-3:])
+            self.err = "gen: %s %s" % (e, traceback.format_exc().splitlines()[-2:])
 
-    # --- MCI -------------------------------------------------------------------------------
-    def _c(self, s):
+    def _mix(self):
+        ct = self.ctypes
         try:
-            buf = self.ctypes.create_unicode_buffer(64)
-            r = self.mci(s, buf, 63, 0)
-            return r, buf.value
+            class FMT(ct.Structure):
+                _fields_ = [("tag", ct.c_ushort), ("ch", ct.c_ushort), ("rate", ct.c_uint32), ("avg", ct.c_uint32),
+                            ("align", ct.c_ushort), ("bits", ct.c_ushort), ("cb", ct.c_ushort)]
+
+            class HDR(ct.Structure):
+                _fields_ = [("data", ct.c_void_p), ("len", ct.c_uint32), ("rec", ct.c_uint32), ("user", ct.c_size_t),
+                            ("flags", ct.c_uint32), ("loops", ct.c_uint32), ("next", ct.c_void_p), ("res", ct.c_size_t)]
+            w = ct.WinDLL("winmm")
+            w.waveOutOpen.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint, ct.POINTER(FMT), ct.c_size_t, ct.c_size_t, ct.c_uint]
+            for fn in (w.waveOutPrepareHeader, w.waveOutWrite, w.waveOutUnprepareHeader):
+                fn.argtypes = [ct.c_void_p, ct.POINTER(HDR), ct.c_uint]
+            w.waveOutReset.argtypes = [ct.c_void_p]
+            w.waveOutClose.argtypes = [ct.c_void_p]
+            fmt = FMT(1, 1, A_SR, A_SR * 2, 2, 16, 0)
+            hwo = ct.c_void_p()
+            r = w.waveOutOpen(ct.byref(hwo), 0xFFFFFFFF, ct.byref(fmt), 0, 0, 0)
+            if r:
+                self.err = "waveOutOpen error %d" % r
+                return
+            N, bufs = 1764, []
+            for _ in range(4):
+                data = (ct.c_char * (N * 2))()
+                hdr = HDR()
+                hdr.data, hdr.len = ct.addressof(data), N * 2
+                w.waveOutPrepareHeader(hwo, ct.byref(hdr), ct.sizeof(hdr))
+                bufs.append([data, hdr, False])
+            self.running = True
+            while not self.stop:
+                for b in bufs:
+                    if not b[2] or (b[1].flags & 1):
+                        ct.memmove(b[0], self._fill(N), N * 2)
+                        w.waveOutWrite(hwo, ct.byref(b[1]), ct.sizeof(b[1]))
+                        b[2] = True
+                time.sleep(0.015)
+            w.waveOutReset(hwo)
+            for b in bufs:
+                w.waveOutUnprepareHeader(hwo, ct.byref(b[1]), ct.sizeof(b[1]))
+            w.waveOutClose(hwo)
+        except Exception as e:
+            import traceback
+            self.err = "mix: %s %s" % (e, traceback.format_exc().splitlines()[-2:])
+        self.running = False
+
+    def _fill(self, N):
+        out = [0] * N
+        try:
+            mus = self.mus
+            mv = int(self.sv.d.get("mvol", 5) * 0.055 * 256)
+            if mus is not None and mv > 0:
+                L, p = len(mus) // 2, self.mpos
+                if p + N <= L:
+                    raw = mus[p * 2:(p + N) * 2]
+                    p += N
+                else:
+                    raw = mus[p * 2:] + mus[:(N - (L - p)) * 2]
+                    p = N - (L - p)
+                self.mpos = p % L
+                out = [(x * mv) >> 8 for x in struct.unpack("<%dh" % N, raw)]
+            sv = int(self.sv.d.get("svol", 8) * 0.1 * 256)
+            keep = []
+            for v in self.voices:
+                arr, pos = v
+                raw = arr[pos * 2:(pos + N) * 2]
+                seg = struct.unpack("<%dh" % (len(raw) // 2), raw)
+                for i, x in enumerate(seg):
+                    out[i] += (x * sv) >> 8
+                v[1] = pos + N
+                if v[1] * 2 < len(arr):
+                    keep.append(v)
+            self.voices = keep
+            out = [32767 if x > 32767 else -32768 if x < -32768 else x for x in out]
         except Exception:
-            return 1, ""
-
-    def _open(self, alias, path):
-        r, _ = self._c('open "%s" type waveaudio alias %s' % (path, alias))
-        if r != 0 and not self.err:
-            try:
-                eb = self.ctypes.create_unicode_buffer(256)
-                self.ctypes.windll.winmm.mciGetErrorStringW(r, eb, 255)
-                self.err = "MCI %d: %s (%s)" % (r, eb.value, path)
-            except Exception:
-                self.err = "MCI %d (%s)" % (r, path)
-        return r == 0
-
-    def status(self):
-        if not self.ok:
-            return "off" if not self.err else "ERR " + str(self.err)
-        if self.err:
-            return "ERR " + str(self.err)
-        return "ok: %d sfx, music %s" % (len(self.opened), self.cur or "-")
-
-    def _vol(self, alias, v):
-        self._c("setaudio %s volume to %d" % (alias, max(0, min(1000, int(v)))))
-
-    def _svol(self):
-        return int(self.sv.d.get("svol", 8)) * 100
-
-    def _mvol(self):
-        return int(self.sv.d.get("mvol", 5)) * 70
+            out = [0] * N
+        return struct.pack("<%dh" % N, *out)
 
     # --- API ---------------------------------------------------------------------------------
     def sfx(self, name):
         if not self.ok:
             return
         try:
-            if self.sv.d.get("svol", 8) <= 0:
+            if self.sv.d.get("svol", 8) <= 0 or name not in self.sfxd or len(self.voices) > 8:
                 return
             t = time.perf_counter()
             if t - self.last.get(name, 0) < self.SFX_GAP:
                 return
             self.last[name] = t
-            k = self.last.get("alt_" + name, 0) ^ 1
-            self.last["alt_" + name] = k
-            a = "s%s%d" % (name.replace("_", ""), k)
-            if a not in self.opened:
-                return
-            self._c("play %s from 0" % a)
+            self.voices.append([self.sfxd[name], 0])
         except Exception:
             pass
 
     def music(self, name):
         self.want = name
 
-    def _start_music(self):
-        name = self.want
-        if self.cur is not None:
-            self._c("stop mus")
-            self._c("close mus")
-            self.cur = None
-        if name is None or self.sv.d.get("mvol", 5) <= 0:
-            return
-        p = self.files.get("m_" + name)
-        if not p:
-            return
-        if self._open("mus", p):
-            self._vol("mus", self._mvol())
-            self._c("play mus from 0")
-            self.cur = name
-
     def update(self, dt):
         if not self.ok:
             return
         try:
-            # поступово відкриваємо звуки (по 3 за кадр, щоб не гальмувати)
-            if not self.pending and self.files and not getattr(self, "queued", False):
-                self.pending = [(k[2:], v) for k, v in self.files.items() if k.startswith("s_")]
-                self.queued = True
-            n = 0
-            while self.pending and n < 3:
-                name, path = self.pending.pop()
-                for k in (0, 1):
-                    al = "s%s%d" % (name.replace("_", ""), k)
-                    if self._open(al, path):
-                        self._vol(al, self._svol())
-                        self.opened.add(al)
-                n += 1
-            vols = (self.sv.d.get("svol", 8), self.sv.d.get("mvol", 5))
-            if vols != self.vols:
-                self.vols = vols
-                for al in self.opened:
-                    self._vol(al, self._svol())
-                if self.cur:
-                    self._vol("mus", self._mvol())
-            enabled = self.sv.d.get("mvol", 5) > 0
-            wanted = self.want if enabled else None
-            if wanted != self.cur and (wanted is None or ("m_" + wanted) in self.files):
-                saved = self.want
-                self.want = wanted
-                self._start_music()
-                self.want = saved
-            self.poll_t -= dt
-            if self.cur and self.poll_t <= 0:
-                self.poll_t = 0.5
-                _, mode = self._c("status mus mode")
-                if mode == "stopped":
-                    self._c("play mus from 0")
+            wanted = self.want if self.sv.d.get("mvol", 5) > 0 else None
+            if wanted != self.cur:
+                if wanted is None:
+                    self.mus, self.cur = None, None
+                elif wanted in self.tracks:
+                    self.mpos = 0
+                    self.mus, self.cur = self.tracks[wanted], wanted
         except Exception:
             pass
 
-    def close(self):
+    def status(self):
+        if self.err:
+            return "ERR " + str(self.err)
         if not self.ok:
-            return
-        try:
-            self._c("close all")
-        except Exception:
-            pass
+            return "off"
+        return "ok %s, %d/%d tracks, music %s" % ("mixer" if self.running else "starting", len(self.tracks), len(_TRACKS), self.cur or "-")
+
+    def close(self):
+        self.stop = True
 
 
 
@@ -6142,7 +6154,7 @@ def local_ip():
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
