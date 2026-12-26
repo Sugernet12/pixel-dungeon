@@ -1,8 +1,8 @@
 {
-  "version": "1.0.5",
+  "version": "1.1.0",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "6a2f652dae45852cac72610815de979314b2e2429f81c4d1a93c41cc4bc197b3"
+    "pixel_dungeon.py": "b7d0ff0287a9dbc719bf5bd491d957a4a0819c20c2518f5d9ad5ebdf503b8444"
   },
-  "notes": "Мультиплеєр: Створити кімнату / Приєднатися з автопошуком (LAN, Radmin VPN)"
+  "notes": "1.1.0: 200 рівнів, лід, конвеєри, імпульсні шипи, 101 скін, 10 прокачок, прокрутка в налаштуваннях"
 }

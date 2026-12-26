@@ -222,6 +222,28 @@ def make_png(grid, pal=None):
             chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
 
 
+def _belt(dirn, s):
+    rows = ["iiiiiiiiiiii", "IIIIIIIIIIII"]
+    for r in range(5):
+        k = 2 - abs(r - 2)                      # форма шеврона
+        row = ["x"] * 12
+        for c in range(12):
+            if (c - s - k * (1 if dirn > 0 else -1)) % 4 == 0:
+                row[c] = "A"
+        rows.append("".join(row))
+    rows += ["IIIIIIIIIIII", "wwwwwwwwwwww", "xxxxxxxxxxxx", "xxxxxxxxxxxx", "xxxxxxxxxxxx"]
+    return rows[:12]
+
+
+ICE = ["QQQQQQQQQQQQ", "NNQNNNNNNNQN", "NQNNNNNQNNNN", "NNNNNQNNNNNN", "NNNQNNNNNQNN",
+       "NNNNNNNQNNNN", "NNQNNNNNNNNN", "NNNNNNNNQNNN", "NNNNQNNNNNNN", "PPPPPPPPPPPP",
+       "xxxxxxxxxxxx", "xxxxxxxxxxxx"]
+PSPIKE_W = ["............"] * 5 + [".r...r...r..", "rrR.rrR.rrR.", "rrrRrrrRrrrR", "wwwwwwwwwwww",
+                                  "xxxxxxxxxxxx", "xxxxxxxxxxxx", "xxxxxxxxxxxx"]
+PSPIKE_ON = recolor(SPIKES, "iI", "rR")
+PSPIKE_OFF = ["............"] * 8 + [".R...R...R..", "wwwwwwwwwwww", "xxxxxxxxxxxx", "xxxxxxxxxxxx"]
+
+
 def all_grids():
     g = {
         "wall": WALL, "walltop": WALLTOP, "crumble": CRUMBLE, "spikes": SPIKES,
@@ -235,6 +257,8 @@ def all_grids():
         "flag0": FLAG0, "flag1": FLAG1, "exit0": EXIT0, "exit1": EXIT1,
         "sign": SIGN, "torch0": TORCH0, "torch1": TORCH1,
     }
+    g.update({"ice": ICE, "convR0": _belt(1, 0), "convR1": _belt(1, 2), "convL0": _belt(-1, 0), "convL1": _belt(-1, 2),
+              "pspike0": PSPIKE_OFF, "pspikeW": PSPIKE_W, "pspike1": PSPIKE_ON})
     g.update({"pad0": PAD0, "pad1": PAD1, "slab": SLAB, "car": CAR, "carL": flip(CAR)})
     PLAYER["crouch"] = CROUCH
     for k, v in PLAYER.items():
@@ -1044,7 +1068,10 @@ SHOT_SPEED, SHOT_COOLDOWN, RESPAWN_MP, PVP_TARGET = 10.0, 0.55, 1.6, 5
 GATE_CH = {"g": "p", "h": "q"}          # ворота -> їхня плита
 PLATE_CH = ("p", "q")
 PARTIAL = {"-": 0.3}                    # низька балка: займає верхні 0.3 клітинки
-SOLID_CH = "#=DTYXZ-"
+SOLID_CH = "#=DTYXZ-I<>"
+BELT_V = 3.0                             # швидкість конвеєра
+ICE_ACC = 7.0                            # на льоду важко розганятись і гальмувати
+PULSE_T, PULSE_ON = 2.4, 1.2             # шипи ! і ? висуваються по черзі
 TURRET_CH = {"T": (-1, 0.32), "Y": (1, 0.32), "X": (-1, 0.12), "Z": (1, 0.12)}
 
 
@@ -1110,6 +1137,7 @@ class Player(Body):
         self.fire_cd = 0.0
         self.car = None
         self.speed_mult, self.coyote_bonus, self.magnet = 1.0, 0.0, 0.0
+        self.jump_mult, self.sprint_mult, self.air_mult, self.bounce_mult, self.buf_bonus = 1.0, 1.0, 1.0, 1.0, 0.0
         self.stomps = 0
 
 
@@ -1182,6 +1210,8 @@ class World:
                 p.coyote_bonus = st.get("coyote", 0.0)
                 p.magnet = st.get("magnet", 0.0)
                 p.shield = st.get("shield", 0)
+                p.jump_mult, p.sprint_mult = st.get("jump", 1.0), st.get("sprint", 1.0)
+                p.air_mult, p.bounce_mult, p.buf_bonus = st.get("air", 1.0), st.get("spring", 1.0), st.get("buffer", 0.0)
             self.players.append(p)
         if self.cars and mode == "solo":
             car = self.cars[0]
@@ -1236,6 +1266,13 @@ class World:
         if ch in GATE_CH:
             return self.gates.get((cx, cy), True)
         return False
+
+    def pulse_on(self, ch):
+        ph = self.t % PULSE_T
+        return (ph < PULSE_ON) if ch == "!" else (ph >= PULSE_ON)
+
+    def ground_ch(self, p):
+        return self.tile(int(math.floor(p.x + p.w / 2)), int(math.floor(p.y + p.h + 0.02)))
 
     def th(self, cx, cy):
         return PARTIAL.get(self.tile(cx, cy), 1.0)
@@ -1423,9 +1460,12 @@ class World:
         d = int(bool(inp.right)) - int(bool(inp.left))
         self.set_crouch(p, bool(inp.crouch))
         p.walk = bool(inp.walk)                      # walk = спринт (ім'я збережено для мережі)
-        speed = RUN_V * p.speed_mult * (CROUCH_MULT if p.crouch else 1.0) * (SPRINT_MULT if p.walk else 1.0)
+        speed = RUN_V * p.speed_mult * (CROUCH_MULT if p.crouch else 1.0) * (SPRINT_MULT * p.sprint_mult if p.walk else 1.0)
         target = d * speed
-        acc = 60.0 if (d == 0 and p.on_ground) else (50.0 if p.on_ground else 30.0)
+        acc = 60.0 if (d == 0 and p.on_ground) else (50.0 if p.on_ground else 30.0 * p.air_mult)
+        gch = self.ground_ch(p) if p.on_ground else " "
+        if gch == "I":
+            acc = ICE_ACC
         if abs(target - p.vx) <= acc * dt:
             p.vx = target
         else:
@@ -1433,9 +1473,9 @@ class World:
         if d:
             p.facing = d
         p.coyote = (0.1 + p.coyote_bonus) if p.on_ground else p.coyote - dt
-        p.buf = 0.12 if inp.jump_edge else p.buf - dt
+        p.buf = (0.12 + p.buf_bonus) if inp.jump_edge else p.buf - dt
         if p.buf > 0 and p.coyote > 0:
-            p.vy, p.coyote, p.buf = -JUMP_V, 0.0, 0.0
+            p.vy, p.coyote, p.buf = -JUMP_V * p.jump_mult, 0.0, 0.0
             p.on_ground = False
             self.emit("jump", p.x + p.w / 2, p.y + p.h)
         if p.vy < 0 and not inp.jump_held:
@@ -1443,7 +1483,10 @@ class World:
         p.vy = min(p.vy + GRAV * dt, MAX_FALL)
         dx, x0 = p.vx * dt, p.x
         p.pushing = self.move_x(p, dx)
-        if dx and abs(p.x - x0) < abs(dx) * 0.5:
+        xm = p.x
+        if gch in "<>" and gch.strip():                   # конвеєр зсуває гравця
+            self.move_x(p, (BELT_V if gch == ">" else -BELT_V) * dt)
+        if dx and abs(xm - x0) < abs(dx) * 0.5:
             p.vx = 0.0
         elif p.pushing and abs(p.vx) > 3.2:
             p.vx = math.copysign(3.2, p.vx)
@@ -1608,6 +1651,8 @@ class World:
             ch = self.tile(cx, cy)
             if ch == "^" and ov_rect(b, cx + 0.12, cy + 0.5, 0.76, 0.5):
                 self.kill(p, "crash" if car else "spikes")
+            elif ch in "!?" and self.pulse_on(ch) and ov_rect(b, cx + 0.12, cy + 0.5, 0.76, 0.5):
+                self.kill(p, "crash" if car else "spikes")
             elif ch == "~" and ov_rect(b, cx + 0.05, cy + 0.25, 0.9, 0.75):
                 self.kill(p, "lava")
             elif ch in "oK":
@@ -1622,7 +1667,7 @@ class World:
                     self.emit("win", cx + 0.5, cy + 0.5)
                 p.done = True
             elif ch == "J" and car is None and p.vy >= 0 and ov_rect(p, cx + 0.1, cy + 0.5, 0.8, 0.5):
-                p.vy, p.on_ground, p.coyote = -BOUNCE_V, False, 0.0
+                p.vy, p.on_ground, p.coyote = -BOUNCE_V * p.bounce_mult, False, 0.0
                 self.pad_hit[(cx, cy)] = self.t
                 self.emit("bounce", cx + 0.5, cy + 0.9)
         if p.magnet > 0:
@@ -2224,6 +2269,107 @@ def t_padspikes(g, x):
     g.v.coins((x + 5, 8), (x + 7, 6), (x + 10, 9))
     return x + 15
 
+def t_icespikes(g, x):
+    g.hint("ice", x + 1)
+    L = 14 + g.rng.randint(0, 3)
+    g.v.row(12, x + 2, x + 1 + L, "I")
+    m = x + 2 + L // 2
+    g.v.row(11, m, m + g.rng.randint(0, 1), "^")
+    g.v.coins((m - 2, 9), (m + 1, 8), (m + 3, 9))
+    return x + 2 + L + 3
+
+
+def t_iceislands(g, x):
+    g.hint("ice", x + 1)
+    n = 3 + (1 if g.d > 0.9 else 0)
+    g0 = x + 1
+    g.v.lava(g0 + 1, g0 + 7 * n + 2)
+    for i in range(n):
+        s0 = g0 + 3 + 7 * i
+        g.v.row(12, s0, s0 + 4, "I")
+        g.v.coins((s0 + 2, 9))
+    return g0 + 7 * n + 3 + 3
+
+
+def t_iceslime(g, x):
+    g.hint("ice", x + 1)
+    g.v.row(12, x + 2, x + 12, "I")
+    g.v.put(x + 2, 11, "#"); g.v.put(x + 12, 11, "#")
+    g.v.put(x + 7, 11, "S")
+    g.v.coins((x + 5, 10), (x + 9, 10))
+    return x + 13 + 3
+
+
+def t_beltspikes(g, x):
+    g.hint("belt", x + 1)
+    g.v.row(12, x + 2, x + 10, ">")
+    g.v.row(11, x + 11, x + 12, "^")
+    g.v.coins((x + 6, 10), (x + 11, 9), (x + 12, 9))
+    return x + 13 + 3
+
+
+def t_beltback(g, x):
+    g.hint("belt", x + 1)
+    g.v.row(12, x + 2, x + 9, "<")
+    g.v.lava(x + 10, x + 12 + g.rng.randint(0, 1))
+    g.v.coins((x + 5, 10), (x + 11, 9))
+    return x + 16 + 3
+
+
+def t_beltlava(g, x):
+    g.hint("belt", x + 1)
+    g.v.row(12, x + 2, x + 9, ">")
+    g.v.lava(x + 10, x + 13)
+    g.v.coins((x + 6, 10), (x + 11, 8))
+    return x + 14 + 4
+
+
+def t_beltice(g, x):
+    g.hint("belt", x + 1)
+    g.v.row(12, x + 2, x + 7, ">")
+    g.v.row(12, x + 8, x + 15, "I")
+    g.v.row(11, x + 16, x + 17, "^")
+    g.v.coins((x + 5, 10), (x + 11, 10), (x + 16, 9), (x + 17, 9))
+    return x + 18 + 3
+
+
+def t_pulserow(g, x):
+    g.hint("pulse", x + 1)
+    g.v.row(11, x + 3, x + 5, "!")
+    g.v.row(11, x + 7, x + 9, "?")
+    g.v.row(11, x + 11, x + 13, "!")
+    g.v.coins((x + 4, 9), (x + 8, 9), (x + 12, 9))
+    return x + 14 + 3
+
+
+def t_pulsepair(g, x):
+    g.hint("pulse", x + 1)
+    L = 5 + g.rng.randint(0, 1)
+    g.v.row(11, x + 4, x + 3 + L, "!")
+    g.v.rect(x + 4, 1, x + 3 + L, 9, "#")
+    g.v.coins((x + 5, 10), (x + L + 1, 10))
+    return x + 4 + L + 3
+
+
+def t_lavapulse(g, x):
+    g.hint("pulse", x + 1)
+    L = 8
+    g.v.lava(x + 2, x + 1 + L)
+    g.v.row(12, x + 2, x + 1 + L, "=")
+    g.v.row(13, x + 2, x + 1 + L, ".")
+    g.v.row(12, x + 2, x + 1 + L, "=")
+    g.v.row(11, x + 5, x + 6, "!")
+    g.v.coins((x + 3, 10), (x + 8, 10))
+    return x + 2 + L + 3
+
+
+NEW_TEMPLATES = {
+    "icespikes": t_icespikes, "iceislands": t_iceislands, "iceslime": t_iceslime, "beltspikes": t_beltspikes,
+    "beltback": t_beltback, "beltlava": t_beltlava, "beltice": t_beltice, "pulserow": t_pulserow,
+    "pulsepair": t_pulsepair, "lavapulse": t_lavapulse,
+}
+NEWT = list(NEW_TEMPLATES)
+
 TEMPLATES = {
     "stairs": t_stairs, "islands": t_islands, "twoslimes": t_twoslimes, "padspikes": t_padspikes,
     "spikes": t_spikes, "lavagap": t_lavagap, "bridge": t_bridge, "step": t_step,
@@ -2231,6 +2377,7 @@ TEMPLATES = {
     "stones": t_stones, "keydoor": t_keydoor, "crouch": t_crouch, "cover": t_cover,
     "lowfire": t_lowfire, "crumblefire": t_crumblefire,
 }
+TEMPLATES.update(NEW_TEMPLATES)
 TIERS = [
     ["spikes", "lavagap", "bridge", "step", "boxwall", "slime", "stairs", "islands"],
     ["plate", "padwall", "crouch", "stones", "twoslimes", "padspikes"],
@@ -2238,17 +2385,22 @@ TIERS = [
 ]
 
 
-NSLOTS = 72
+OLD_SLOTS = 72                       # ці рівні вже перевірені, їхній вигляд не міняється
+NSLOTS = 192
 
 
 def gen_level(slot, seed, sections=None, d=None):
     """slot 0..41 — номер серед згенерованих (задає складність), seed — варіант."""
-    d = slot / (NSLOTS - 1.0) if d is None else d
+    new = slot >= OLD_SLOTS
+    if d is None:
+        d = 0.5 + 0.9 * (slot - OLD_SLOTS) / (NSLOTS - OLD_SLOTS - 1.0) if new else slot / (OLD_SLOTS - 1.0)
     g = Gen(seed, d)
-    n = sections or 4 + int(d * 4)
+    n = sections or (5 + int(d * 4) if new else 4 + int(d * 4))
     pool = list(TIERS[0])
     if d > 0.12: pool += TIERS[1]
     if d > 0.45: pool += TIERS[2]
+    if new:
+        pool = list(TIERS[1] + TIERS[2] + TIERS[0][4:]) + NEWT * 3
     used, last, count = {}, None, 0
     for i in range(n):
         name = g.rng.choice(pool)
@@ -2351,9 +2503,17 @@ UPGRADES = [  # id, макс. рівень, назва, опис
     ("magnet", 3, ("Магніт", "Magnet"), ("Монети притягуються здалеку", "Coins are picked up from afar")),
     ("shield", 3, ("Щит", "Shield"), ("Витримує шипи, кулі й слиз: зарядів на рівень", "Survives spikes, fireballs and slimes: charges per level")),
     ("luck", 5, ("Досвід", "Wisdom"), ("+10% досвіду за рівень", "+10% XP per level")),
+    ("jump", 5, ("Сила стрибка", "Jump power"), ("+2% висоти стрибка за рівень", "+2% jump height per level")),
+    ("sprint", 5, ("Спринт", "Sprint"), ("+3% до швидкості спринту за рівень", "+3% sprint speed per level")),
+    ("air", 3, ("Керування в повітрі", "Air control"), ("Легше міняти напрям у стрибку", "Easier to steer in mid-air")),
+    ("buffer", 5, ("Буфер стрибка", "Jump buffer"), ("Натиснутий завчасно стрибок спрацює пізніше", "A jump pressed early still counts")),
+    ("spring", 5, ("Пружини", "Springs"), ("+4% сили відскоку від пружин за рівень", "+4% spring pad bounce per level")),
 ]
 
 HINT_TEXT = {
+    "ice": ("Лід! Тут слизько: розганяєшся й гальмуєш довго. Стрибай завчасно.", "Ice! Slippery: you speed up and stop slowly. Jump early."),
+    "belt": ("Конвеєр везе тебе вбік. Біжи проти стрічки або стрибай вчасно.", "Conveyor belts carry you along. Run against them or jump in time."),
+    "pulse": ("Червоні шипи висуваються по черзі. Чекай, поки сховаються (і ! і ? чергуються).", "Red spikes pop out in turns. Wait until they retract (the two kinds alternate)."),
     "move": ("← → або A D — іти. Пробіл — стрибок. Ctrl — присісти (можна бігти), Shift — спринт.", "← → or A D to move. Space to jump. Ctrl crouches (you can still run), Shift sprints."),
     "lava": ("Лава вбиває. Розбіжись і стрибни!", "Lava kills. Take a run-up and jump!"),
     "crumble": ("Хиткі плити падають. Не зупиняйся! У присіді ступаєш тихо, і вони не падають.", "Crumbling tiles fall. Keep moving! Crouch = quiet steps, they won't fall."),
@@ -2438,6 +2598,81 @@ SKINS += [
     {"n": ("Сіамець", "Siamese"), "rar": 1, "spec": {"fur": "cat", "eye": "#2a6fb8"}, "pal": _sk("#f2e2c4", "#5a3c28", "#c0392b", "#8a2418", "#f8eedc", "#5a3c28"), "cond": ("coins", 1200)},
     {"n": ("Червона панда", "Red panda"), "rar": 2, "spec": {"fur": "raccoon"}, "pal": _sk("#d4602a", "#7a2e12", "#2fb9b3", "#1d7f7a", "#fff1dc", "#2a1a10"), "cond": ("stomps", 400)},
 ]
+
+
+# --- ще багато скінів (людські, фурі, дивні) --------------------------------------------------
+_NEW = [  # (укр, англ, spec, (r, R, u, U, s, D))
+    ("Мисливець", "Hunter", {"hat": "cap", "extra": ("pack",)}, ("#3f8f4f", "#276a35", "#8a5a2b", "#5a3718", "#f2c7a0", "#3a2210")),
+    ("Шахтар", "Miner", {"hat": "helmet", "extra": ("emblem",), "acc": "#ffd166"}, ("#f2c14e", "#b8871e", "#4a5a78", "#2e3a52", "#e0b08a", "#2a2018")),
+    ("Кухар", "Chef", {"hat": "beanie", "extra": ("emblem",), "acc": "#e5484d"}, ("#f4f4f8", "#c8ccd8", "#f4f4f8", "#c8ccd8", "#f2c7a0", "#3a2a22")),
+    ("Лікар", "Doctor", {"hat": "cap", "extra": ("glasses", "emblem"), "acc": "#e5484d"}, ("#e8f0ff", "#aebbd6", "#f4f8ff", "#c0cce0", "#f2c7a0", "#2a3a5a")),
+    ("Детектив", "Detective", {"hat": "cap", "extra": ("glasses",), "acc": "#c9951f"}, ("#7a6a52", "#4a3e2e", "#8a7a62", "#5a4e3a", "#f2c7a0", "#2a2018")),
+    ("Пожежник", "Firefighter", {"hat": "helmet", "extra": ("emblem",), "acc": "#ffd166"}, ("#e5484d", "#a02a30", "#3a3f52", "#242836", "#f2c7a0", "#16181f")),
+    ("Друїд", "Druid", {"hat": "hood", "extra": ("stars",), "acc": "#8be0a0"}, ("#3f8f4f", "#276a35", "#4a9a5a", "#2b6a3a", "#e0b08a", "#3a2a1a")),
+    ("Чаклунка", "Sorceress", {"hat": "wizard", "extra": ("cape", "stars"), "acc": "#ff8fc7"}, ("#d45aa8", "#8a2e70", "#d45aa8", "#8a2e70", "#f6d0b8", "#4a1e40")),
+    ("Кіборг", "Cyborg", {"face": "robot", "extra": ("cape",), "acc": "#e5484d"}, ("#9aa3b8", "#5a6278", "#2a2f40", "#161926", "#9aa3b8", "#10121a")),
+    ("Дрон", "Drone", {"face": "robot", "extra": ("emblem",), "acc": "#ffd166"}, ("#c8ccd8", "#8a90a6", "#e8e8f0", "#b0b4c8", "#c8ccd8", "#555a70")),
+    ("Нічний привид", "Night ghost", {"hat": "ghost"}, ("#6a5aa8", "#3e3470", "#6a5aa8", "#3e3470", "#6a5aa8", "#3e3470")),
+    ("Золотий лицар", "Gold knight", {"hat": "helmet", "extra": ("armor", "cape"), "acc": "#c02040"}, ("#ffd166", "#c9951f", "#e8b84a", "#a8801c", "#f2c7a0", "#5a3718")),
+    ("Темний лицар", "Dark knight", {"hat": "helmet", "extra": ("armor", "cape"), "acc": "#8a1f1a"}, ("#3a3f52", "#242836", "#2a2d3c", "#181a26", "#e0b08a", "#10121a")),
+    ("Паладин", "Paladin", {"hat": "helmet", "extra": ("armor", "emblem"), "acc": "#8fd3ff"}, ("#f4f4f8", "#c8ccd8", "#e8ecf5", "#aeb5cc", "#f2c7a0", "#4a5a78")),
+    ("Лучник", "Archer", {"hat": "hood", "extra": ("pack", "scarf"), "acc": "#c9951f"}, ("#4a7a3a", "#2e5424", "#5a8a46", "#3a6430", "#f2c7a0", "#3a2210")),
+    ("Бард", "Bard", {"hat": "cap", "extra": ("scarf",), "acc": "#ffd166"}, ("#8a3a7a", "#5a2250", "#c05a9a", "#8a3a70", "#f2c7a0", "#3a1e32")),
+    ("Берсерк", "Berserker", {"hat": "viking", "extra": ("beard",), "acc": "#e5484d"}, ("#9aa3b8", "#5a6278", "#a02a30", "#6a1a20", "#e0b08a", "#3a2210")),
+    ("Хан", "Khan", {"hat": "kabuto", "extra": ("armor", "beard"), "acc": "#e5484d"}, ("#7a3a2a", "#4a2018", "#c9951f", "#8a6a1c", "#e0b08a", "#2a1a10")),
+    ("Космічний рейнджер", "Space ranger", {"face": "astro", "extra": ("pack", "emblem"), "acc": "#ff7a2f"}, ("#f4f4f8", "#c8ccd8", "#ff7a2f", "#b8501c", "#f4f4f8", "#555a70")),
+    ("Аквалангіст", "Diver", {"face": "astro", "extra": ("scarf",), "acc": "#2ff3e0"}, ("#4a86c8", "#2b5a91", "#2a4a78", "#16304f", "#4a86c8", "#10121a")),
+    ("Зомбі", "Zombie", {"hat": "hair", "extra": ("patch",)}, ("#4a4a3a", "#2a2a20", "#5a7a5a", "#3a523a", "#8fb078", "#2a2a20")),
+    ("Вампір", "Vampire", {"hat": "hair", "extra": ("cape",), "acc": "#a02a30", "eye": "#c02030"}, ("#1a1a24", "#0a0a12", "#2a2438", "#14101e", "#e8e0e8", "#0a0a12")),
+    ("Мумія", "Mummy", {"hat": "bandana", "extra": ("scarf",), "acc": "#d8cba8"}, ("#d8cba8", "#a89a78", "#d8cba8", "#a89a78", "#d8cba8", "#8a7a58")),
+    ("Король гарбузів", "Pumpkin king", {"face": "pumpkin", "extra": ("cape", "emblem"), "acc": "#7e57c2"}, ("#ff8a24", "#b8501c", "#3a2a5a", "#241838", "#ffa040", "#2a1a10")),
+    ("Сніговик", "Snowman", {"hat": "beanie", "extra": ("scarf",), "acc": "#e5484d"}, ("#2a2f40", "#161926", "#f4f8ff", "#c0cce0", "#f4f8ff", "#3a3f52")),
+    ("Ельф", "Elf", {"hat": "cap", "extra": ("scarf",), "acc": "#e5484d"}, ("#2a9a5a", "#1a6a3a", "#3fb870", "#2a8050", "#f6d8b8", "#5a3718")),
+    ("Санта", "Santa", {"hat": "beanie", "extra": ("beard",), "acc": "#f4f4f8"}, ("#e5484d", "#a02a30", "#e5484d", "#a02a30", "#f2c7a0", "#2a1a10")),
+    ("Кібер-самурай", "Cyber samurai", {"hat": "kabuto", "extra": ("visor", "armor"), "acc": "#2ff3e0"}, ("#2a2f40", "#161926", "#1a1c2c", "#0c0e18", "#aaaabb", "#0c0e18")),
+    ("Діджей", "DJ", {"hat": "headband", "extra": ("glasses", "scarf"), "acc": "#b388ff"}, ("#2ff3e0", "#1a9a90", "#2a2f40", "#161926", "#f2c7a0", "#e5484d")),
+    ("Фокусник", "Magician", {"hat": "wizard", "extra": ("cape", "glasses"), "acc": "#e5484d"}, ("#1a1a24", "#0a0a12", "#1a1a24", "#0a0a12", "#f2c7a0", "#0a0a12")),
+    ("Корсар", "Corsair", {"hat": "tricorn", "extra": ("patch", "beard"), "acc": "#e5484d"}, ("#2a2432", "#16121e", "#8a2a30", "#5a181e", "#e0b08a", "#2a1a10")),
+    ("Поштар", "Postman", {"hat": "cap", "extra": ("pack", "emblem"), "acc": "#ffd166"}, ("#4a86c8", "#2b5a91", "#4a86c8", "#2b5a91", "#f2c7a0", "#2a2018")),
+    ("Чемпіон", "Champion", {"hat": "crown", "extra": ("emblem", "cape"), "acc": "#4a86c8"}, ("#5a3718", "#3a2210", "#ffd166", "#c9951f", "#f2c7a0", "#5a3718")),
+    # --- фурі ---
+    ("Чорний кіт", "Black cat", {"fur": "cat", "eye": "#c9e600"}, ("#2a2a34", "#14141c", "#c02040", "#801428", "#4a4a58", "#0c0c12")),
+    ("Сірий кіт", "Grey cat", {"fur": "cat", "extra": ("scarf",), "acc": "#e5484d"}, ("#9aa3b8", "#5a6278", "#4a86c8", "#2b5a91", "#e8ecf5", "#3a3f52")),
+    ("Лис-ніндзя", "Ninja fox", {"fur": "fox", "extra": ("scarf",), "acc": "#e5484d"}, ("#ee6a2a", "#a8400f", "#2a2f40", "#161926", "#ffe9d0", "#161926")),
+    ("Фіолетовий лис", "Violet fox", {"fur": "fox", "eye": "#7e57c2", "extra": ("cape",), "acc": "#ffd166"}, ("#9a6ae0", "#5a3aa0", "#3a2a5a", "#241838", "#f0e6ff", "#2a1e44")),
+    ("Білий вовк", "White wolf", {"fur": "wolf", "eye": "#2a6fb8"}, ("#f0f4fa", "#aab4c8", "#4a86c8", "#2b5a91", "#ffffff", "#5a6278")),
+    ("Чорний вовк", "Black wolf", {"fur": "wolf", "eye": "#ffb030"}, ("#3a3a46", "#1c1c26", "#8a1f1a", "#5a1410", "#8a8a9a", "#0c0c12")),
+    ("Вовк-воїн", "Wolf warrior", {"fur": "wolf", "extra": ("armor", "cape"), "acc": "#e5484d"}, ("#8a93a6", "#555d70", "#5a6278", "#3a4052", "#d6dbe6", "#16181f")),
+    ("Сірий зайчик", "Grey bunny", {"fur": "bunny"}, ("#aab0c0", "#7a8094", "#8fd3ff", "#4a86c8", "#e8ecf5", "#5a6278")),
+    ("Рожевий зайчик", "Pink bunny", {"fur": "bunny", "extra": ("scarf",), "acc": "#ffd166"}, ("#ffb8d8", "#d878a8", "#ffffff", "#c8c2dc", "#fff0f6", "#a85888")),
+    ("Зайчик-космонавт", "Space bunny", {"fur": "bunny", "extra": ("pack", "emblem"), "acc": "#2ff3e0"}, ("#f4f1ff", "#c8c2dc", "#ff7a2f", "#b8501c", "#ffffff", "#555a70")),
+    ("Білий тигр", "White tiger", {"fur": "tiger", "eye": "#2a6fb8"}, ("#f4f8ff", "#3a4a68", "#4a86c8", "#2b5a91", "#ffffff", "#2a3a5a")),
+    ("Сніжний барс", "Snow leopard", {"fur": "tiger"}, ("#c8d0e0", "#5a6278", "#8fd3ff", "#4a86c8", "#f0f4fa", "#3a4052")),
+    ("Панда-воїн", "Panda warrior", {"fur": "panda", "extra": ("armor", "emblem"), "acc": "#e5484d"}, ("#f4f4f4", "#2a2a2a", "#c02040", "#801428", "#ffffff", "#2a2a2a")),
+    ("Бамбукова панда", "Bamboo panda", {"fur": "panda", "extra": ("scarf",), "acc": "#8be0a0"}, ("#f4f4f4", "#2a2a2a", "#4a9a5a", "#2b6a3a", "#ffffff", "#2a2a2a")),
+    ("Хаскі-полярник", "Polar husky", {"fur": "husky", "extra": ("scarf",), "acc": "#e5484d"}, ("#8a93a6", "#2a2f40", "#ff7a2f", "#b8501c", "#f4f8ff", "#2a2f40")),
+    ("Рудий хаскі", "Red husky", {"fur": "husky", "eye": "#2a6fb8"}, ("#c0703a", "#6a3a1c", "#4a86c8", "#2b5a91", "#fff1dc", "#3a2210")),
+    ("Єнот-злодій", "Thief raccoon", {"fur": "raccoon", "extra": ("cape",), "acc": "#e5484d"}, ("#8a93a6", "#2a2f40", "#2a2438", "#16121e", "#f0f4fa", "#16121e")),
+    ("Золотий олень", "Golden deer", {"fur": "deer"}, ("#e0b050", "#8a5a20", "#c9951f", "#8a6a1c", "#fff1c8", "#5a3718")),
+    ("Північний олень", "Reindeer", {"fur": "deer", "extra": ("scarf",), "acc": "#e5484d"}, ("#a87a50", "#5a3a20", "#4a86c8", "#2b5a91", "#f0e0c8", "#3a2210")),
+    ("Червоний дракон", "Red dragon", {"fur": "dragon", "eye": "#ffd166"}, ("#d4382e", "#8a1f1a", "#ff7a2f", "#b8501c", "#ffe0a0", "#4a1410")),
+    ("Крижаний дракон", "Ice dragon", {"fur": "dragon", "eye": "#ffffff"}, ("#8fd3ff", "#4a86c8", "#e8f4ff", "#aebbd6", "#f0fbff", "#2b5a91")),
+    ("Золотий дракон", "Gold dragon", {"fur": "dragon", "extra": ("emblem",), "acc": "#c02040"}, ("#ffd166", "#c9951f", "#c02040", "#801428", "#fff1b0", "#5a3718")),
+    ("Чорний дракон", "Black dragon", {"fur": "dragon", "eye": "#ff3b5c"}, ("#2a2a34", "#14141c", "#8a1f1a", "#5a1410", "#6a6a7a", "#0c0c12")),
+    ("Білий лев", "White lion", {"fur": "lion", "extra": ("cape",), "acc": "#ffd166"}, ("#f4ecd8", "#c9b88a", "#4a86c8", "#2b5a91", "#fff8e8", "#8a7a58")),
+    ("Лев-король", "Lion king", {"fur": "lion", "extra": ("cape", "emblem"), "acc": "#c02040"}, ("#e8a030", "#8a4a10", "#c02040", "#801428", "#ffe0a0", "#5a3718")),
+    ("Рожева пантера", "Pink panther", {"fur": "panther", "eye": "#ffd166"}, ("#ff8fc7", "#c05a98", "#2a2f40", "#161926", "#ffd6ea", "#a03a78")),
+    ("Біла пантера", "White panther", {"fur": "panther", "extra": ("scarf",), "acc": "#2a6fb8"}, ("#f4f8ff", "#aab4c8", "#2a2f40", "#161926", "#ffffff", "#5a6278")),
+]
+_KINDS = ["levels", "coins", "stomps", "flawless", "grades_s", "plevel", "deaths", "race_wins", "pvp_wins"]
+_BASE = {"levels": 6, "coins": 160, "stomps": 25, "flawless": 4, "grades_s": 3, "plevel": 4, "deaths": 30, "race_wins": 3, "pvp_wins": 3}
+_GROW = {"levels": 9.0, "coins": 190, "stomps": 22, "flawless": 2.6, "grades_s": 2.8, "plevel": 1.7, "deaths": 22, "race_wins": 2, "pvp_wins": 2}
+for _k, (_un, _en, _spec, _pal) in enumerate(_NEW):
+    _kind = _KINDS[_k % len(_KINDS)]
+    _step = _k // len(_KINDS) + 1
+    _need = int(_BASE[_kind] + _GROW[_kind] * _step * 1.6)
+    SKINS.append({"n": (_un, _en), "rar": min(3, _k // 17), "spec": _spec, "pal": _sk(*_pal), "cond": (_kind, _need)})
+
 
 
 
@@ -2553,9 +2788,10 @@ def detect_lang():
 
 
 # ----------------------------------------------------------------------------
-#  Реєстр рівнів: 7 ручних + 72 згенеровані (перевірені ботом) + фінальний бос-рівень
+#  Реєстр рівнів: 7 ручних + 192 згенеровані (перевірені ботом) + фінальний бос-рівень
 # ----------------------------------------------------------------------------
 GEN_SEEDS = [7, 20, 33, 46, 59, 72, 85, 98, 111, 124, 137, 150, 163, 176, 189, 202, 215, 228, 241, 254, 288, 280, 293, 306, 326, 339, 345, 365, 378, 384, 404, 410, 423, 443, 449, 462, 475, 488, 501, 521, 555, 540, 553, 573, 579, 592, 605, 625, 631, 651, 671, 677, 683, 696, 723, 750, 742, 755, 768, 774, 787, 807, 841, 833, 839, 859, 879, 892, 891, 904, 924, 930]
+GEN_SEEDS += [943, 956, 969, 982, 995, 1008, 1021, 1034, 1047, 1060, 1073, 1086, 1099, 1112, 1139, 1138, 1151, 1164, 1177, 1190, 1203, 1216, 1229, 1242, 1255, 1282, 1281, 1294, 1307, 1320, 1333, 1353, 1359, 1372, 1385, 1398, 1411, 1424, 1437, 1450, 1477, 1476, 1489, 1502, 1529, 1535, 1541, 1554, 1567, 1580, 1593, 1606, 1619, 1632, 1645, 1658, 1671, 1691, 1697, 1710, 1723, 1736, 1756, 1762, 1789, 1795, 1801, 1814, 1827, 1840, 1860, 1866, 1879, 1899, 1905, 1925, 1931, 1944, 1957, 1970, 1983, 1996, 2016, 2022, 2035, 2048, 2061, 2074, 2094, 2107, 2113, 2140, 2139, 2152, 2165, 2178, 2191, 2204, 2217, 2237, 2243, 2263, 2269, 2282, 2295, 2315, 2328, 2334, 2347, 2367, 2408, 2386, 2406, 2419, 2425, 2452, 2458, 2471, 2484, 2490]
 FINAL_SEED = 522
 HAND = [  # (функція, підписи, назва)
     (level1, ["move", "lava", "crumble", "box", "plate", "fire"]),
@@ -2586,7 +2822,7 @@ def _gen_builder(slot):
 
 
 def _final_builder():
-    return lambda: gen_level(NSLOTS - 1, FINAL_SEED, sections=9, d=1.0)[:2]
+    return lambda: gen_level(OLD_SLOTS - 1, FINAL_SEED, sections=9, d=1.0)[:2]
 
 
 def build_registry():
@@ -2739,7 +2975,10 @@ class Save:
         st = {"name": self.d["name"], "skin": self.d["skin"]}
         if not multiplayer:
             st.update(speed=1.0 + 0.03 * self.up("speed"), coyote=0.02 * self.up("coyote"),
-                      magnet=0.8 * self.up("magnet"), shield=self.up("shield"))
+                      magnet=0.8 * self.up("magnet"), shield=self.up("shield"),
+                      jump=1.0 + 0.02 * self.up("jump"), sprint=1.0 + 0.03 * self.up("sprint"),
+                      air=1.0 + 0.2 * self.up("air"), spring=1.0 + 0.04 * self.up("spring"),
+                      buffer=0.02 * self.up("buffer"))
         return st
 
     def xp_mult(self):
@@ -3473,8 +3712,12 @@ class Core:
 
     def draw_list(self, items, sel, y0, step, w=0.5, values=None, dis=()):
         T = self.T
-        for i, label in enumerate(items):
-            y = y0 + i * step
+        n = len(items)
+        vis = max(3, int((self.ch - T * 1.7 - y0) / step) + 1)      # скільки рядків влазить на екран
+        first = 0 if n <= vis else min(max(0, sel - vis // 2), n - vis)
+        for i in range(first, min(n, first + vis)):
+            label = items[i]
+            y = y0 + (i - first) * step
             on = i == sel
             col = GOLD if on else (DIM if i in dis else TEXT)
             self.panel(self.cw * (0.5 - w / 2), y - T * 0.5, self.cw * (0.5 + w / 2), y + T * 0.5,
@@ -3484,6 +3727,13 @@ class Core:
                 self.text(self.cw * (0.5 + w / 2) - T * 0.4, y, values[i], "m", col, "e")
             else:
                 self.text(self.cw // 2, y, ("▶ " if on else "") + label, "m", col)
+        if n > vis:                                                   # смужка прокручування
+            x = self.cw * (0.5 + w / 2) + T * 0.5
+            top, hgt = y0 - T * 0.5, vis * step
+            self.panel(x - T * 0.12, top, x + T * 0.12, top + hgt - (step - T), EDGE)
+            hh = max(T * 0.6, (vis / n) * (hgt - (step - T)))
+            yy = top + (first / max(1, n - vis)) * (hgt - (step - T) - hh)
+            self.panel(x - T * 0.12, yy, x + T * 0.12, yy + hh, GOLD)
 
     def footer(self, s):
         self.text(self.cw // 2, self.ch - self.T * 0.4, s, "s", DIM)
@@ -3621,6 +3871,18 @@ class Core:
                     img("crumble", cx, cy, jit)
                 elif ch == "^":
                     img("spikes", cx, cy)
+                elif ch == "I":
+                    img("ice", cx, cy)
+                elif ch in "<>":
+                    img("conv%s%d" % ("R" if ch == ">" else "L", int(t * 8) % 2), cx, cy)
+                elif ch in "!?":
+                    ph = w.t % PULSE_T
+                    if w.pulse_on(ch):
+                        nm = "pspike1"
+                    else:
+                        nxt = PULSE_T - ph if ch == "!" else PULSE_ON - ph
+                        nm = "pspikeW" if nxt < 0.3 else "pspike0"
+                    img(nm, cx, cy)
                 elif ch == "~":
                     img("lava%d" % (int(t * 3 + cx * 0.5) % 2), cx, cy)
                 elif ch in "oK":
@@ -3824,8 +4086,26 @@ class Menus:
         self.text(self.cw // 2, T * 0.8, tr("levels").upper(), "l", GOLD)
         cell = self.cw * 0.9 / 16
         x0, y0 = self.cw * 0.05, T * 1.6
-        for i in range(len(LEVELS)):
-            cx, cy = x0 + (i % 16) * cell, y0 + (i // 16) * (cell * 0.95)
+        rh = cell * 0.95
+        vis = max(1, int((self.ch - T * 4.1 - y0) / rh))
+        tot = (len(LEVELS) + 15) // 16
+        top = getattr(self, "lscroll", 0)
+        r = self.sel // 16
+        if r < top:
+            top = r
+        if r >= top + vis:
+            top = r - vis + 1
+        top = max(0, min(top, max(0, tot - vis)))
+        self.lscroll = top
+        if tot > vis:
+            bx = self.cw * 0.965
+            by0, by1 = y0, y0 + vis * rh
+            self.canvas.create_rectangle(bx, by0, bx + 5, by1, fill="#1c1833", outline="")
+            hh = (by1 - by0) * vis / tot
+            hy = by0 + (by1 - by0) * top / tot
+            self.canvas.create_rectangle(bx, hy, bx + 5, hy + hh, fill=GOLD, outline="")
+        for i in range(top * 16, min(len(LEVELS), (top + vis) * 16)):
+            cx, cy = x0 + (i % 16) * cell, y0 + (i // 16 - top) * rh
             inf = self.sv.info(i)
             locked = i > un
             g = inf["grade"] if inf else ""
@@ -3999,9 +4279,9 @@ class Menus:
         elif n == "right":
             self.sel = (self.sel + 1) % k
         elif n == "up":
-            self.sel = (self.sel - 11) % k
+            self.sel = self.sel - 11 if self.sel >= 11 else (self.sel + ((k - 1 - self.sel) // 11) * 11)
         elif n == "down":
-            self.sel = (self.sel + 11) % k
+            self.sel = self.sel + 11 if self.sel + 11 < k else self.sel % 11
         elif n in ("enter", "space"):
             if self.sel in self.sv["skins"]:
                 self.sv["skin"] = self.sel
@@ -4014,8 +4294,12 @@ class Menus:
         self.text(self.cw // 2, T * 0.8, tr("skins").upper(), "l", GOLD)
         cell = T * 1.5
         gx = (self.cw - cell * 11) / 2
+        rows_all = (len(SKINS) + 10) // 11
+        first = min(max(0, self.sel // 11 - 1), max(0, rows_all - 4))
         for i, sk in enumerate(SKINS):
-            x, y = gx + (i % 11) * cell, T * 1.4 + (i // 11) * cell * 1.1
+            if not first <= i // 11 < first + 4:
+                continue
+            x, y = gx + (i % 11) * cell, T * 1.4 + (i // 11 - first) * cell * 1.1
             own = i in sv["skins"]
             on = i == self.sel
             self.panel(x + 3, y + 3, x + cell - 3, y + cell * 1.05, GOLD if on else RARITY_COL[sk["rar"]] if own else EDGE,
@@ -4024,9 +4308,17 @@ class Menus:
             self.canvas.create_image(int(x + cell / 2), int(y + cell * 0.55), image=spr["p_idle_R"], anchor="center")
             if sv["skin"] == i:
                 self.text(x + cell / 2, y + cell * 0.93, "✔", "xs", GREEN)
+        if rows_all > 4:                         # смужка прокручування збоку
+            x = gx + cell * 11 + T * 0.3
+            hgt = cell * 1.1 * 4
+            self.panel(x, T * 1.4, x + T * 0.25, T * 1.4 + hgt, EDGE)
+            hh = hgt * 4 / rows_all
+            yy = T * 1.4 + (hgt - hh) * first / max(1, rows_all - 4)
+            self.panel(x, yy, x + T * 0.25, yy + hh, GOLD)
         i = self.sel
         sk = SKINS[i]
         own = i in sv["skins"]
+        self.text(self.cw * 0.9, self.ch - T * 5.4, "%d/%d" % (len(sv["skins"]), len(SKINS)), "xs", DIM, "e")
         self.panel(self.cw * 0.08, self.ch - T * 5.85, self.cw * 0.92, self.ch - T * 1.0, RARITY_COL[sk["rar"]])
         spr = self.skin_sprites(i) if own else self.silhouette()
         self.canvas.create_image(int(self.cw * 0.17), int(self.ch - T * 3.5), image=spr["p_idle_R"], anchor="center")
@@ -4064,11 +4356,15 @@ class Menus:
         self.text(self.cw // 2, T * 1.8, "%s    %s" % (tr("plvl", lvl), tr("points", sv.points())), "m", TEXT)
         self.bar(self.cw * 0.3, T * 2.4, self.cw * 0.7, T * 2.8, xp / float(need))
         self.text(self.cw // 2, T * 3.2, tr("xp_to", need - xp), "xs", DIM)
+        vis = 6
+        first = min(max(0, self.sel - 2), len(UPGRADES) - vis)
         for i, (key, cap, name, desc) in enumerate(UPGRADES):
-            y = T * (4.4 + i * 1.5)
+            if not first <= i < first + vis:
+                continue
+            y = T * (4.4 + (i - first) * 1.4)
             on = i == self.sel
             lv = sv.up(key)
-            self.panel(self.cw * 0.1, y - T * 0.65, self.cw * 0.9, y + T * 0.65, GOLD if on else EDGE)
+            self.panel(self.cw * 0.1, y - T * 0.62, self.cw * 0.9, y + T * 0.62, GOLD if on else EDGE)
             self.text(self.cw * 0.13, y - T * 0.22, ("▶ " if on else "") + pick(name), "m", GOLD if on else TEXT, "w")
             self.text(self.cw * 0.13, y + T * 0.33, pick(desc), "xs", DIM, "w")
             for k in range(cap):
@@ -4077,6 +4373,10 @@ class Menus:
                                              fill=GOLD if k < lv else "#0a0814", outline=EDGE)
             if lv >= cap:
                 self.text(self.cw * 0.88 - cap * T * 0.55 - T * 0.2, y, tr("maxed"), "xs", GREEN, "e")
+        if first > 0:
+            self.text(self.cw * 0.5, T * 3.65, "▲", "s", DIM)
+        if first + vis < len(UPGRADES):
+            self.text(self.cw * 0.5, T * (4.4 + vis * 1.4 - 0.2), "▼", "s", DIM)
         self.text(self.cw // 2, self.ch - T * 1.0, tr("mp_note"), "xs", DIM)
         self.footer(tr("upg_hint"))
 
@@ -5431,7 +5731,7 @@ def local_ip():
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.1.0"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
