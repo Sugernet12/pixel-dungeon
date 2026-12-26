@@ -1227,15 +1227,9 @@ def _render_track(name):
 
 
 def _wav_bytes(samples):
-    import wave
-    import io
-    bio = io.BytesIO()
-    with wave.open(bio, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(1)
-        w.setframerate(A_SR)
-        w.writeframes(samples)
-    return bio.getvalue()
+    n = len(samples)
+    hdr = b"RIFF" + struct.pack("<I", 36 + n) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, A_SR, A_SR, 1, 8)
+    return hdr + b"data" + struct.pack("<I", n) + bytes(samples)
 
 
 def _sfx_bytes(sig):
@@ -1273,8 +1267,8 @@ class Audio:
 
     # --- підготовка файлів (у потоці) ------------------------------------------------
     def _dir(self):
-        import tempfile
-        d = os.path.join(tempfile.gettempdir(), "PixelDungeonAudio_" + A_VER)
+        base = os.environ.get("TEMP") or os.environ.get("TMP") or os.path.expanduser("~")
+        d = os.path.join(base, "PixelDungeonAudio_" + A_VER)
         os.makedirs(d, exist_ok=True)
         return d
 
@@ -1298,7 +1292,8 @@ class Audio:
                     os.replace(tmp, p)
                 self.files["m_" + name] = p
         except Exception as e:
-            self.err = e
+            import traceback
+            self.err = "%s %s" % (e, traceback.format_exc().splitlines()[-3:])
 
     # --- MCI -------------------------------------------------------------------------------
     def _c(self, s):
@@ -1311,7 +1306,21 @@ class Audio:
 
     def _open(self, alias, path):
         r, _ = self._c('open "%s" type waveaudio alias %s' % (path, alias))
+        if r != 0 and not self.err:
+            try:
+                eb = self.ctypes.create_unicode_buffer(256)
+                self.ctypes.windll.winmm.mciGetErrorStringW(r, eb, 255)
+                self.err = "MCI %d: %s (%s)" % (r, eb.value, path)
+            except Exception:
+                self.err = "MCI %d (%s)" % (r, path)
         return r == 0
+
+    def status(self):
+        if not self.ok:
+            return "off" if not self.err else "ERR " + str(self.err)
+        if self.err:
+            return "ERR " + str(self.err)
+        return "ok: %d sfx, music %s" % (len(self.opened), self.cur or "-")
 
     def _vol(self, alias, v):
         self._c("setaudio %s volume to %d" % (alias, max(0, min(1000, int(v)))))
@@ -4594,6 +4603,7 @@ class Menus:
         self.text(self.cw // 2, T * 1.2, tr("settings").upper(), "l", GOLD)
         rows = self.settings_rows()
         self.draw_list([r[0] for r in rows], self.sel, T * 3.0, T * 1.15, 0.7, [r[1] for r in rows])
+        self.text(self.cw - T * 0.4, self.ch - T * 0.9, "audio: " + self.audio.status()[:70], "xs", DIM, "e")
         self.footer(tr("settings_hint"))
         if self.editing:
             self.draw_edit()
@@ -6132,7 +6142,7 @@ def local_ip():
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
