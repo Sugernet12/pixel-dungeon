@@ -1053,6 +1053,364 @@ ICO_B64 = 'AAABAAMAEBAAAAEAIABoBAAANgAAACAgAAABACAAqBAAAJ4EAAAwMAAAAQAgAKglAABGF
 
 
 
+# ======================================================================================
+#  8-бітний звук і музика. Усе синтезується кодом (квадратні/трикутні хвилі, шум),
+#  записується у тимчасові WAV і грається через Windows MCI (без сторонніх бібліотек).
+#  На інших системах звук просто вимкнений.
+# ======================================================================================
+A_SR = 22050
+A_VER = "3"
+
+
+def _freq(m):
+    return 440.0 * 2 ** ((m - 69) / 12.0)
+
+
+def _sq(f, n, vol, duty=0.5, dec=0.5, f2=None):
+    out, ph = [], 0.0
+    inc0 = f / A_SR
+    inc1 = (f2 if f2 else f) / A_SR
+    for i in range(n):
+        ph += inc0 + (inc1 - inc0) * i / n
+        ph -= int(ph)
+        a = vol * (1.0 - dec * i / n)
+        if n - i < 80:
+            a *= (n - i) / 80.0
+        out.append(a if ph < duty else -a)
+    return out
+
+
+def _tri(f, n, vol, dec=0.3, f2=None):
+    out, ph = [], 0.0
+    inc0 = f / A_SR
+    inc1 = (f2 if f2 else f) / A_SR
+    for i in range(n):
+        ph += inc0 + (inc1 - inc0) * i / n
+        ph -= int(ph)
+        a = vol * (1.0 - dec * i / n)
+        if n - i < 80:
+            a *= (n - i) / 80.0
+        out.append(a * (4.0 * abs(ph - 0.5) - 1.0))
+    return out
+
+
+def _noise(n, vol, dec=1.0, hold=1):
+    out, rnd, v = [], random.Random(n).random, 0.0
+    for i in range(n):
+        if i % hold == 0:
+            v = rnd() * 2 - 1
+        out.append(v * vol * (1.0 - dec * i / n))
+    return out
+
+
+def _add(buf, o, s):
+    e = min(len(buf), o + len(s))
+    if e > o:
+        buf[o:e] = [a + b for a, b in zip(buf[o:e], s)]
+
+
+def _seq(parts):
+    r = []
+    for p in parts:
+        r += p
+    return r
+
+
+def _ms(t):
+    return int(A_SR * t)
+
+
+def _sfx_defs():
+    S = _ms
+    arp = lambda notes, d, v=0.4, duty=0.5: _seq([_sq(_freq(m), S(d), v, duty, 0.3) for m in notes])
+    return {
+        "jump": _sq(300, S(0.13), 0.35, 0.5, 0.4, 720),
+        "land": _noise(S(0.05), 0.22, 1.0, 3),
+        "coin": _sq(988, S(0.06), 0.3, 0.5, 0.0) + _sq(1319, S(0.2), 0.3, 0.5, 0.8),
+        "key": arp([76, 79, 83, 88], 0.07, 0.3),
+        "die": [a + b for a, b in zip(_noise(S(0.5), 0.3, 1.0, 4) + [0] * 10, _sq(420, S(0.5), 0.35, 0.25, 0.8, 50) + [0] * 10)],
+        "stomp": [a + b for a, b in zip(_sq(240, S(0.1), 0.4, 0.5, 0.6, 90), _noise(S(0.1), 0.25, 1.0, 2))],
+        "door": [a + b for a, b in zip(_sq(120, S(0.3), 0.35, 0.5, 0.5, 55), _noise(S(0.3), 0.25, 0.8, 6))],
+        "crumble": _noise(S(0.28), 0.3, 1.0, 5),
+        "checkpoint": arp([72, 76, 79, 84], 0.09, 0.3, 0.25),
+        "win": arp([72, 72, 72, 76, 79, 84, 79, 84, 88], 0.11, 0.33, 0.25),
+        "bounce": _tri(200, S(0.22), 0.55, 0.2, 950),
+        "shoot": [a + b for a, b in zip(_noise(S(0.1), 0.25, 1.0, 2), _sq(900, S(0.1), 0.25, 0.25, 0.6, 220))],
+        "burn": _noise(S(0.22), 0.3, 1.0, 3),
+        "gate": _sq(150, S(0.22), 0.3, 0.5, 0.3, 320),
+        "shield": _tri(600, S(0.2), 0.5, 0.2, 1250),
+        "mount": arp([64, 69], 0.08, 0.3),
+        "dismount": arp([69, 64], 0.08, 0.3),
+        "spawn": _tri(220, S(0.18), 0.5, 0.2, 660),
+        "ui_move": _sq(880, S(0.035), 0.22, 0.5, 0.2),
+        "ui_ok": _sq(660, S(0.05), 0.25, 0.5, 0.2) + _sq(990, S(0.09), 0.25, 0.5, 0.6),
+        "ui_back": _sq(520, S(0.05), 0.25, 0.5, 0.2) + _sq(390, S(0.08), 0.25, 0.5, 0.6),
+    }
+
+
+# назва -> (bpm, тоніка MIDI, прогресія [(корінь, мажор?)], ритм, ударні, сід)
+_TRACKS = {
+    "menu": (92, 57, [(0, 0), (8, 1), (3, 1), (10, 1)], False, 11),
+    "play_a": (128, 50, [(0, 0), (5, 0), (8, 1), (7, 1)], True, 22),
+    "play_b": (140, 52, [(0, 0), (8, 1), (10, 1), (7, 0)], True, 33),
+    "boss": (160, 48, [(0, 0), (1, 1), (0, 0), (7, 1)], True, 44),
+}
+_MINOR = [0, 2, 3, 5, 7, 8, 10]
+
+
+def _render_track(name):
+    bpm, key, prog, drums, seed = _TRACKS[name]
+    rng = random.Random(seed)
+    step = int(A_SR * 30.0 / bpm)            # одна восьма
+    bars = 16
+    total = step * 8 * bars
+    buf = [0.0] * (total + step * 2)
+    # дві фрази мелодії (по 2 такти = 16 кроків); A A B A' по 4 такти прогресії
+    def phrase(chords):
+        deg, notes = 4, []
+        for s in range(16):
+            ch = chords[s // 8]
+            tones = [(ch[0] + t) for t in ((0, 4, 7) if ch[1] else (0, 3, 7))]
+            if s % 4 == 0 or rng.random() > 0.3:
+                if s % 4 == 0:
+                    base = key + 12 + ch[0] + rng.choice((0, 7, 12 if ch[1] else 3)) % 12
+                    m = base
+                    deg = 4
+                else:
+                    deg = max(0, min(9, deg + rng.choice((-2, -1, -1, 1, 1, 2))))
+                    m = key + 12 + _MINOR[deg % 7] + 12 * (deg // 7)
+                notes.append(m)
+            else:
+                notes.append(None)
+        return notes
+    pa = [phrase([prog[0], prog[1]]), phrase([prog[2], prog[3]])]
+    pb = [phrase([prog[0], prog[1]]), phrase([prog[2], prog[3]])]
+    bass_pat = [0, 0, 12, 0, 0, 7, 12, 0]
+    for bar in range(bars):
+        root, major = prog[bar % 4]
+        chord = (0, 4, 7) if major else (0, 3, 7)
+        o0 = bar * 8 * step
+        sect = bar // 4
+        for s in range(8):
+            o = o0 + s * step
+            # бас
+            bm = key - 12 + root + (bass_pat[s] if drums else (7 if s == 3 else 0))
+            _add(buf, o, _tri(_freq(bm), int(step * 0.95), 0.42, 0.4))
+            # арпеджіо
+            am = key + 12 + root + chord[s % 3] + (12 if s % 6 >= 3 else 0)
+            _add(buf, o, _sq(_freq(am), int(step * 0.8), 0.07 if drums else 0.09, 0.125, 0.7))
+            # ударні
+            if drums:
+                if s in (0, 4) or (name == "boss" and s in (3, 7)):
+                    _add(buf, o, _tri(150, int(step * 0.6), 0.5, 0.9, 45))
+                if s in (2, 6):
+                    _add(buf, o, _noise(int(step * 0.5), 0.22, 1.0, 2))
+                if s % 2 == 1:
+                    _add(buf, o, _noise(int(step * 0.18), 0.1, 1.0, 1))
+        # мелодія
+        ph = pb if sect == 2 else pa
+        notes = ph[(bar % 4) // 2]
+        # кожні 2 такти — фраза з 16 кроків; рендеримо при парному такті
+        if bar % 2 == 0:
+            for s, m in enumerate(notes):
+                if m is None:
+                    continue
+                ln = 1
+                while s + ln < 16 and notes[s + ln] is None and ln < 3:
+                    ln += 1
+                o = o0 + s * step
+                _add(buf, o, _sq(_freq(m), int(step * (ln * 0.92)), 0.17 if drums else 0.14, 0.25, 0.5))
+        time.sleep(0.001)
+    peak = max(1e-6, max(abs(v) for v in buf))
+    k = 118.0 / max(peak, 1.0) if peak > 1.0 else 118.0
+    return bytes(max(0, min(255, int(128 + v * k))) for v in buf[:total])
+
+
+def _wav_bytes(samples):
+    import wave
+    import io
+    bio = io.BytesIO()
+    with wave.open(bio, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(1)
+        w.setframerate(A_SR)
+        w.writeframes(samples)
+    return bio.getvalue()
+
+
+def _sfx_bytes(sig):
+    return bytes(max(0, min(255, int(128 + v * 120))) for v in sig)
+
+
+class Audio:
+    """Керує звуками та музикою. Усі помилки ковтаються: звук ніколи не повинен ламати гру."""
+    SFX_GAP = 0.04
+
+    def __init__(self, sv):
+        self.sv = sv
+        self.mci = None
+        self.ok = False
+        self.want = None            # яку музику треба грати
+        self.cur = None             # яка грає
+        self.files = {}             # ім'я -> шлях до WAV (коли готово)
+        self.opened = set()
+        self.last = {}
+        self.vols = (-1, -1)
+        self.poll_t = 0.0
+        self.pending = []
+        self.err = None
+        try:
+            if sys.platform != "win32" or os.environ.get("PD_NOSOUND"):
+                return
+            import ctypes
+            self.ctypes = ctypes
+            self.mci = ctypes.windll.winmm.mciSendStringW
+            self.ok = True
+            threading.Thread(target=self._boot, daemon=True).start()
+        except Exception as e:
+            self.err = e
+            self.ok = False
+
+    # --- підготовка файлів (у потоці) ------------------------------------------------
+    def _dir(self):
+        import tempfile
+        d = os.path.join(tempfile.gettempdir(), "PixelDungeonAudio_" + A_VER)
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def _boot(self):
+        try:
+            d = self._dir()
+            order = ["menu"]
+            for name, sig in _sfx_defs().items():
+                p = os.path.join(d, "s_%s.wav" % name)
+                if not os.path.exists(p):
+                    with open(p, "wb") as f:
+                        f.write(_wav_bytes(_sfx_bytes(sig)))
+                self.files["s_" + name] = p
+            for name in order + [t for t in _TRACKS if t != "menu"]:
+                p = os.path.join(d, "m_%s.wav" % name)
+                if not os.path.exists(p):
+                    data = _render_track(name)
+                    tmp = p + ".tmp"
+                    with open(tmp, "wb") as f:
+                        f.write(_wav_bytes(data))
+                    os.replace(tmp, p)
+                self.files["m_" + name] = p
+        except Exception as e:
+            self.err = e
+
+    # --- MCI -------------------------------------------------------------------------------
+    def _c(self, s):
+        try:
+            buf = self.ctypes.create_unicode_buffer(64)
+            r = self.mci(s, buf, 63, 0)
+            return r, buf.value
+        except Exception:
+            return 1, ""
+
+    def _open(self, alias, path):
+        r, _ = self._c('open "%s" type waveaudio alias %s' % (path, alias))
+        return r == 0
+
+    def _vol(self, alias, v):
+        self._c("setaudio %s volume to %d" % (alias, max(0, min(1000, int(v)))))
+
+    def _svol(self):
+        return int(self.sv.d.get("svol", 8)) * 100
+
+    def _mvol(self):
+        return int(self.sv.d.get("mvol", 5)) * 70
+
+    # --- API ---------------------------------------------------------------------------------
+    def sfx(self, name):
+        if not self.ok:
+            return
+        try:
+            if self.sv.d.get("svol", 8) <= 0:
+                return
+            t = time.perf_counter()
+            if t - self.last.get(name, 0) < self.SFX_GAP:
+                return
+            self.last[name] = t
+            k = self.last.get("alt_" + name, 0) ^ 1
+            self.last["alt_" + name] = k
+            a = "s%s%d" % (name.replace("_", ""), k)
+            if a not in self.opened:
+                return
+            self._c("play %s from 0" % a)
+        except Exception:
+            pass
+
+    def music(self, name):
+        self.want = name
+
+    def _start_music(self):
+        name = self.want
+        if self.cur is not None:
+            self._c("stop mus")
+            self._c("close mus")
+            self.cur = None
+        if name is None or self.sv.d.get("mvol", 5) <= 0:
+            return
+        p = self.files.get("m_" + name)
+        if not p:
+            return
+        if self._open("mus", p):
+            self._vol("mus", self._mvol())
+            self._c("play mus from 0")
+            self.cur = name
+
+    def update(self, dt):
+        if not self.ok:
+            return
+        try:
+            # поступово відкриваємо звуки (по 3 за кадр, щоб не гальмувати)
+            if not self.pending and self.files and not getattr(self, "queued", False):
+                self.pending = [(k[2:], v) for k, v in self.files.items() if k.startswith("s_")]
+                self.queued = True
+            n = 0
+            while self.pending and n < 3:
+                name, path = self.pending.pop()
+                for k in (0, 1):
+                    al = "s%s%d" % (name.replace("_", ""), k)
+                    if self._open(al, path):
+                        self._vol(al, self._svol())
+                        self.opened.add(al)
+                n += 1
+            vols = (self.sv.d.get("svol", 8), self.sv.d.get("mvol", 5))
+            if vols != self.vols:
+                self.vols = vols
+                for al in self.opened:
+                    self._vol(al, self._svol())
+                if self.cur:
+                    self._vol("mus", self._mvol())
+            enabled = self.sv.d.get("mvol", 5) > 0
+            wanted = self.want if enabled else None
+            if wanted != self.cur and (wanted is None or ("m_" + wanted) in self.files):
+                saved = self.want
+                self.want = wanted
+                self._start_music()
+                self.want = saved
+            self.poll_t -= dt
+            if self.cur and self.poll_t <= 0:
+                self.poll_t = 0.5
+                _, mode = self._c("status mus mode")
+                if mode == "stopped":
+                    self._c("play mus from 0")
+        except Exception:
+            pass
+
+    def close(self):
+        if not self.ok:
+            return
+        try:
+            self._c("close all")
+        except Exception:
+            pass
+
+
+
 # ----------------------------------------------------------------------------
 #  Рушій: фізика та правила (без графіки, тому його можна тестувати окремо)
 # ----------------------------------------------------------------------------
@@ -2893,7 +3251,7 @@ def stars_of(deaths, t, par, coins, total):
 
 DEFAULTS = {"v": 1, "lang": None, "fullscreen": False, "win": 0, "shake": True, "fx": True, "timer": True,
             "fps": False, "cap": 60, "zcap": 0, "perf": 0, "name": "Player", "server": "127.0.0.1:7777", "xp": 0, "spent": 0, "up": {}, "skin": 0,
-            "skins": [0], "lv": {}, "st": {}, "keys": {}}
+            "svol": 8, "mvol": 5, "skins": [0], "lv": {}, "st": {}, "keys": {}}
 STAT_KEYS = ("coins", "deaths", "stomps", "flawless", "time", "races", "race_wins", "pvp", "pvp_wins")
 
 
@@ -3256,6 +3614,7 @@ STR.update({
     "upd_err": ("Не вдалося оновитись", "Update failed"),
     "mp_host": ("Створити сервер на цьому ПК", "Host a server on this PC"),
     "mp_hosting": ("Сервер працює. Друзі підключаються до %s:%d", "Server running. Friends connect to %s:%d"),
+    "sfx_vol": ("Гучність звуків", "Sound volume"), "music_vol": ("Гучність музики", "Music volume"),
     "controls": ("Керування", "Controls"), "a_left": ("Вліво", "Left"), "a_right": ("Вправо", "Right"),
     "a_jump": ("Стрибок", "Jump"), "a_crouch": ("Присісти", "Crouch"), "a_walk": ("Спринт", "Sprint"),
     "a_fire": ("Вогонь", "Fire"), "a_interact": ("Взаємодія", "Interact"),
@@ -3371,11 +3730,16 @@ class CanvasProxy:
         return getattr(self.cv, name)
 
 
+SFX_EVENTS = {"jump", "land", "coin", "key", "door", "crumble", "die", "stomp", "burn", "checkpoint", "gate",
+              "bounce", "mount", "dismount", "shield", "win", "shoot", "spawn"}
+
+
 class Core:
     def init_core(self):
         import tkinter as tk
         self.tk = tk
         self.sv = Save()
+        self.audio = Audio(self.sv)
         rebuild_act(self.sv.d.get("keys"))
         self.binding = None
         set_lang(self.sv["lang"])
@@ -3551,6 +3915,7 @@ class Core:
         if net:
             net.close()
         self.sv.save()
+        self.audio.close()
         if getattr(self, "hires", False):
             try:
                 import ctypes
@@ -3588,6 +3953,8 @@ class Core:
         if not n and ch:
             n = {"ф": "left", "в": "right", "ц": "up", "і": "down", "к": "r"}.get(ch.lower())
         if n:
+            if self.state != "play" and self.state != "mp_play" and self.editing is None:
+                self.audio.sfx("ui_back" if n == "esc" else "ui_ok" if n in ("enter", "space") else "ui_move")
             getattr(self, "key_" + self.state, lambda n: None)(n)
 
     def on_release(self, e):
@@ -3767,8 +4134,19 @@ class Core:
         if self.sv["shake"]:
             self.shake = max(self.shake, v)
 
+    def play_sfx(self, kind, x):
+        try:
+            p = self.world.player
+            if abs(x - p.x) > 22:
+                return
+        except Exception:
+            pass
+        self.audio.sfx(kind)
+
     def handle_events(self, events):
         for kind, x, y, extra in events:
+            if kind in SFX_EVENTS:
+                self.play_sfx(kind, x)
             if kind in ("jump", "land"):
                 self.burst(x, y, ["#8a84a3", "#5f5683"], 5 if kind == "jump" else 8, 2.0, 0.5, 0.35)
             elif kind == "coin":
@@ -4141,6 +4519,7 @@ class Menus:
             (tr("timer"), onoff(sv["timer"])), (tr("pname"), sv["name"]),
             (tr("show_fps"), onoff(sv["fps"])), (tr("fps_limit"), str(sv["cap"])),
             (tr("graphics"), pick(STR["gfx_names"]).split("|")[sv["perf"]]),
+            (tr("sfx_vol"), "%d/10" % sv["svol"]), (tr("music_vol"), "%d/10" % sv["mvol"]),
             (tr("controls"), "›"),
             (tr("reset_confirm") if self.reset_armed else tr("reset"), None), (tr("back"), None)]
 
@@ -4185,17 +4564,22 @@ class Menus:
                 sv["perf"] = (sv["perf"] + d) % 4
                 sv["zcap"] = 0
                 self.apply_window()
-            elif i == 10 and n in ("enter", "space", "right"):
+            elif i == 10:
+                sv["svol"] = max(0, min(10, sv["svol"] + d)) if n in ("left", "right") else (sv["svol"] + 1) % 11
+                self.audio.sfx("coin")
+            elif i == 11:
+                sv["mvol"] = max(0, min(10, sv["mvol"] + d)) if n in ("left", "right") else (sv["mvol"] + 1) % 11
+            elif i == 12 and n in ("enter", "space", "right"):
                 self.go("controls", 0)
                 self.sel2 = 0
-            elif i == 11 and n in ("enter", "space"):
+            elif i == 13 and n in ("enter", "space"):
                 if self.reset_armed:
                     sv.reset()
                     self.reset_armed = False
                     self.toast = (tr("on"), 1.0)
                 else:
                     self.reset_armed = True
-            elif i == 12 and n in ("enter", "space"):
+            elif i == 14 and n in ("enter", "space"):
                 self.leave_settings()
 
     def leave_settings(self):
@@ -4485,8 +4869,24 @@ class Play:
         cap = max(30, int(self.sv["cap"]))
         self.root.after(max(1, int(1000.0 / cap - used)) if self.hires else max(1, int(8 - used)), self.tick)
 
+    def music_for_state(self):
+        st = self.state
+        if st == "play":
+            if self.level_i >= len(LEVELS) - 1:
+                return "boss"
+            return "play_a" if LEVELS[self.level_i]["theme"] % 2 == 0 else "play_b"
+        if st == "mp_play":
+            return "play_b"
+        if st == "clear":
+            return None
+        if st == "pause":
+            return self.audio.want
+        return "menu"
+
     def update(self, dt):
         self.toast = (self.toast[0], max(0.0, self.toast[1] - dt))
+        self.audio.music(self.music_for_state())
+        self.audio.update(dt)
         if self.state == "play":
             self.update_play(dt)
         elif self.state == "mp_play" or self.state in ("mp_start", "mp_search", "mp_connect", "mp_rooms", "mp_room", "mp_results"):
@@ -5732,7 +6132,7 @@ def local_ip():
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""

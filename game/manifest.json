@@ -1,8 +1,8 @@
 {
-  "version": "1.1.1",
+  "version": "1.2.0",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "69a63aaa8b84743e29a71a56b0c991f6eca0cfdd0c14b77bf3cf5540db552f45"
+    "pixel_dungeon.py": "e88caa4b8918a02634faf289821b1381cc2de26feb2dbfe5a737c869498e35ec"
   },
-  "notes": "1.1.1: смерті зараховуються одразу"
+  "notes": "1.2.0: 8-бітні звуки і музика, гучність у налаштуваннях"
 }
