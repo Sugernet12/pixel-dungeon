@@ -1,8 +1,8 @@
 {
-  "version": "1.1.0",
+  "version": "1.1.1",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "b7d0ff0287a9dbc719bf5bd491d957a4a0819c20c2518f5d9ad5ebdf503b8444"
+    "pixel_dungeon.py": "69a63aaa8b84743e29a71a56b0c991f6eca0cfdd0c14b77bf3cf5540db552f45"
   },
-  "notes": "1.1.0: 200 рівнів, лід, конвеєри, імпульсні шипи, 101 скін, 10 прокачок, прокрутка в налаштуваннях"
+  "notes": "1.1.1: смерті зараховуються одразу"
 }

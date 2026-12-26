@@ -3066,7 +3066,6 @@ class Save:
                    grade=grade if better else old["grade"])
         self.d["lv"][str(i)] = rec
         self.add_stat("coins", coins)
-        self.add_stat("deaths", deaths)
         self.add_stat("stomps", stomps)
         self.add_stat("time", t)
         if deaths == 0 and first:
@@ -4522,6 +4521,8 @@ class Play:
         p = w.player
         if p.dead and p.dead_t > RESPAWN_DELAY:
             self.deaths += 1
+            self.sv.add_stat("deaths")
+            self.sv.save()
             self.respawn()
             return
         if w.won:
@@ -5731,7 +5732,7 @@ def local_ip():
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
