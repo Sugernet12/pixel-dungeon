@@ -22417,7 +22417,7 @@ def stars_of(deaths, t, par, coins, total):
 
 DEFAULTS = {"v": 1, "lang": None, "fullscreen": False, "win": 0, "shake": True, "fx": True, "timer": True,
             "fps": False, "cap": 60, "zcap": 0, "perf": 0, "name": "Player", "server": "127.0.0.1:7777", "xp": 0, "spent": 0, "up": {}, "skin": 0,
-            "svol": 8, "mvol": 5, "skins": [0], "lv": {}, "st": {}, "keys": {}}
+            "svol": 8, "mvol": 5, "uid": "", "skins": [0], "lv": {}, "st": {}, "keys": {}}
 STAT_KEYS = ("coins", "deaths", "stomps", "flawless", "time", "races", "race_wins", "pvp", "pvp_wins")
 
 
@@ -22432,6 +22432,8 @@ class Save:
             pass
         if not self.d["lang"]:
             self.d["lang"] = detect_lang()
+        if len(str(self.d.get("uid", ""))) < 8:
+            self.d["uid"] = "%032x" % random.getrandbits(128)
         for k in STAT_KEYS:
             self.d["st"].setdefault(k, 0)
         if 0 not in self.d["skins"]:
@@ -22584,6 +22586,8 @@ class Save:
         better = first or GRADE_RANK[grade] > GRADE_RANK[old.get("grade", "")]
         xp = int(base * self.xp_mult() * (1.0 if (first or better) else 0.25))
         self.d["xp"] += xp
+        old_best = None if first else old.get("best", t)
+        new_pb = (not first) and t < old_best - 0.005
         rec = old or {}
         rec.update(best=min(t, rec.get("best", t)), deaths=min(deaths, rec.get("deaths", deaths)),
                    coins=max(coins, rec.get("coins", 0)), stars=max(stars, rec.get("stars", 0)),
@@ -22598,7 +22602,7 @@ class Save:
         self.save()
         return {"grade": grade, "stars": stars, "xp": xp, "first": first, "new_skins": new,
                 "levels_up": self.plevel()[0] - lvl0, "plevel": self.plevel()[0],
-                "best_time": rec["best"]}
+                "best_time": rec["best"], "new_pb": new_pb, "old_best": old_best}
 
 
 
@@ -22780,6 +22784,20 @@ STR.update({
     "upd_err": ("Не вдалося оновитись", "Update failed"),
     "mp_host": ("Створити сервер на цьому ПК", "Host a server on this PC"),
     "mp_hosting": ("Сервер працює. Друзі підключаються до %s:%d", "Server running. Friends connect to %s:%d"),
+    "records": ("Рекорди", "Records"), "lb_all": ("Усі гравці", "Overall"), "lb_level": ("По рівню", "By level"),
+    "lb_mine": ("Мої рекорди", "My records"), "lb_loading": ("Завантаження", "Loading"),
+    "lb_noconn": ("Немає зв'язку з сервером %s", "Can't reach the server %s"),
+    "lb_noconn2": ("Enter — змінити адресу сервера. Сервер створюється в Мультиплеєрі",
+                   "Enter — change the server address. Create a server in Multiplayer"),
+    "lb_hint": ("◄► вкладка   ▲▼ рівень   Enter — сервер   R — оновити   Esc — назад",
+                "◄► tab   ▲▼ level   Enter — server   R — refresh   Esc — back"),
+    "lb_players": ("Гравців: %d", "Players: %d"), "lb_you_rank": ("Твоє місце: #%d", "Your rank: #%d"),
+    "lb_empty": ("Поки що нікого. Стань першим!", "Nobody yet. Be the first!"),
+    "lb_total": ("Загальний час", "Total time"), "lb_levels": ("Пройдено", "Cleared"),
+    "lb_finished": ("ПРОЙШОВ ГРУ!", "BEAT THE GAME!"),
+    "lb_new_pb": ("Новий особистий рекорд! -%.2f с", "New personal best! -%.2f s"),
+    "lb_rank": ("Світовий рейтинг: #%d з %d", "World rank: #%d of %d"),
+    "lb_wr": ("СВІТОВИЙ РЕКОРД!", "WORLD RECORD!"),
     "sfx_vol": ("Гучність звуків", "Sound volume"), "music_vol": ("Гучність музики", "Music volume"),
     "controls": ("Керування", "Controls"), "a_left": ("Вліво", "Left"), "a_right": ("Вправо", "Right"),
     "a_jump": ("Стрибок", "Jump"), "a_crouch": ("Присісти", "Crouch"), "a_walk": ("Спринт", "Sprint"),
@@ -23544,7 +23562,7 @@ class Menus:
         first = self.sv.done_count() == 0
         return [(tr("play") if first else tr("cont"), "play"), (tr("levels"), "levels"),
                 (tr("multi"), "multi"), (tr("skins"), "skins"), (tr("upgrades"), "upgrades"),
-                (tr("stats"), "stats"), (tr("settings"), "settings"), (tr("quit"), "quit")]
+                (tr("stats"), "stats"), (tr("records"), "lb"), (tr("settings"), "settings"), (tr("quit"), "quit")]
 
     def key_menu(self, n):
         items = self.menu_items()
@@ -23560,6 +23578,8 @@ class Menus:
                 self.go("levels", self.sv.unlocked())
             elif act == "multi":
                 self.mp_open()
+            elif act == "lb":
+                self.lb_open()
             elif act == "settings":
                 self.back_state = "menu"
                 self.go("settings")
@@ -24106,6 +24126,12 @@ class Play:
                                              w.total_coins, level_par(self.level_i), w.player.stomps)
         self.result.update(t=self.level_t, coins=w.coins, total=w.total_coins, deaths=self.deaths)
         self.state, self.clear_stage = "clear", 0
+        try:
+            self.lb_submit(self.level_i, self.level_t, self.deaths)
+            if self.result.get("new_pb"):
+                self.burst(w.player.x, w.player.y - 1, [GOLD, "#fff1b0", "#ffffff", GREEN], 50, 6.0, 3.0, 1.2, 2)
+        except Exception:
+            pass
 
     # --- ввід станів ------------------------------------------------------------------------
     def key_play(self, n):
@@ -24162,7 +24188,7 @@ class Play:
         st = self.state
         if st == "menu":
             self.draw_menu()
-        elif st in ("levels", "settings", "controls", "skins", "upgrades", "stats"):
+        elif st in ("levels", "settings", "controls", "skins", "upgrades", "stats", "lb"):
             getattr(self, "draw_" + st)()
             if self.toast[1] > 0 and st in ("settings", "controls"):
                 self.text(self.cw // 2, self.ch * 0.92, self.toast[0], "s", GREEN)
@@ -24190,7 +24216,7 @@ class Play:
                           self.fps_v, pr[0], pr[1], items, self.z, self.fw, self.ch), "xs", GREEN, "e")
 
     def draw_particles_overlay(self):
-        if self.state in ("menu", "upgrades", "skins", "levels", "settings", "controls", "stats", "end") and self.particles:
+        if self.state in ("menu", "upgrades", "skins", "levels", "settings", "controls", "stats", "lb", "end") and self.particles:
             T = self.T
             for q in self.particles:
                 x, y = q[0] * T, q[1] * T
@@ -24251,7 +24277,19 @@ class Play:
                      tr("xp_gain", res["xp"])]
             for i, s in enumerate(lines):
                 self.text(self.cw * 0.45, self.ch * (0.33 + i * 0.09), s, "m", GREEN if i == 3 else TEXT, "w")
-            y = 0.7
+            if res.get("new_pb"):
+                self.text(self.cw // 2, self.ch * 0.625, tr("lb_new_pb", res["old_best"] - res["t"]), "s", GREEN if int(self.clock * 3) % 2 else GOLD)
+            ack = getattr(self, "lb_ack", None)
+            if ack and ack.get("rank"):
+                if ack["rank"] == 1:
+                    if not self.lb_ack_seen:
+                        self.lb_ack_seen = True
+                        self.burst(self.cw / self.T / 2, 5, [GOLD, "#fff1b0", "#ffffff"], 60, 7.0, 3.0, 1.4, 2)
+                        self.audio.sfx("win")
+                    self.text(self.cw // 2, self.ch * 0.66, "★ " + tr("lb_wr") + " ★", "s", GOLD if int(self.clock * 4) % 2 else "#ffffff")
+                else:
+                    self.text(self.cw // 2, self.ch * 0.66, tr("lb_rank", ack["rank"], ack["n"]), "s", TEXT)
+            y = 0.72
             if res["levels_up"] > 0:
                 self.text(self.cw // 2, self.ch * y, tr("level_up", res["plevel"]), "s", GOLD)
                 y += 0.06
@@ -24911,6 +24949,275 @@ class Multi:
             self.text(self.cw // 2, self.ch * 0.9, tr("mp_rematch"), "xs", DIM)
 
 
+# ----------------------------------------------------------------------------
+#  Таблиця рекордів: найкращі часи по рівнях і загальна таблиця «хто швидше пройшов гру»
+# ----------------------------------------------------------------------------
+LB_MEDAL = ["#ffd166", "#c9cfe6", "#cd7f32"]
+
+
+def fmt_rec(t):
+    t = max(0.0, float(t))
+    return "%d:%02d.%02d" % (int(t) // 60, int(t) % 60, int((t * 100) % 100))
+
+
+def fmt_hms(t):
+    t = int(t)
+    return "%d:%02d:%02d" % (t // 3600, t // 60 % 60, t % 60)
+
+
+def lb_exchange(addr, msgs, want, timeout=6.0):
+    """Одноразове з'єднання з сервером: шле повідомлення, чекає відповідь типу want."""
+    addr = addr.strip()
+    host, _, port = addr.rpartition(":")
+    if not host or not port.isdigit():
+        host, port = addr, str(DEFAULT_PORT)
+    s = socket.create_connection((host, int(port)), timeout=timeout)
+    try:
+        s.settimeout(timeout)
+        for m in msgs:
+            s.sendall((json.dumps(m, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8"))
+        buf, end = b"", time.time() + timeout
+        while time.time() < end:
+            data = s.recv(65536)
+            if not data:
+                break
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                try:
+                    r = json.loads(line.decode("utf-8"))
+                except Exception:
+                    continue
+                if isinstance(r, dict) and r.get("t") == want:
+                    return r
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+    return None
+
+
+class Leaderboard:
+    def lb_init(self):
+        if not hasattr(self, "lb_cache"):
+            self.lb_cache, self.lb_busy, self.lb_err = {}, {}, {}
+            self.lb_synced, self.lb_tab, self.lb_lvl, self.lb_scroll = False, 0, 0, 0
+            self.lb_ack, self.lb_ack_seen, self.lb_fail_t = None, True, 0.0
+
+    def lb_ident(self):
+        return {"uid": self.sv["uid"], "name": self.sv["name"], "skin": self.sv["skin"]}
+
+    def lb_hello(self):
+        return {"t": "hello", "name": self.sv["name"], "skin": self.sv["skin"], "ver": PROTO}
+
+    def lb_bulk_msg(self):
+        items = [[int(k), v["best"], v.get("deaths", 0)] for k, v in self.sv.d["lv"].items() if "best" in v]
+        m = {"t": "lb_bulk", "items": items}
+        m.update(self.lb_ident())
+        return m
+
+    def lb_open(self):
+        self.lb_init()
+        self.go("lb")
+        self.lb_tab, self.lb_scroll = 0, 0
+        self.lb_lvl = max(0, min(getattr(self, "level_i", 0), len(LEVELS) - 1))
+        self.lb_fetch()
+
+    def lb_key_now(self):
+        return ("all", 0) if self.lb_tab == 0 else ("lvl", self.lb_lvl)
+
+    def lb_fetch(self, force=False):
+        self.lb_init()
+        if self.lb_tab == 2:
+            return
+        key = self.lb_key_now()
+        c = self.lb_cache.get(key)
+        if (not force and c and time.time() - c[0] < 20) or self.lb_busy.get(key):
+            return
+        self.lb_busy[key] = True
+        self.lb_err.pop(key, None)
+        addr, ident = self.sv["server"], self.lb_ident()
+        bulk = None if self.lb_synced else self.lb_bulk_msg()
+
+        def run():
+            try:
+                msgs = [self.lb_hello()]
+                if bulk:
+                    msgs.append(bulk)
+                q = {"t": "lb_get", "kind": key[0], "lvl": key[1]}
+                q.update(ident)
+                msgs.append(q)
+                r = lb_exchange(addr, msgs, "lb")
+                if r:
+                    if bulk:
+                        self.lb_synced = True
+                    self.lb_cache[key] = (time.time(), r)
+                else:
+                    self.lb_err[key] = "timeout"
+            except Exception as e:
+                self.lb_err[key] = str(e)[:50] or "error"
+            self.lb_busy[key] = False
+        threading.Thread(target=run, daemon=True).start()
+
+    def lb_submit(self, i, t, deaths):
+        """Після проходження рівня тихо надсилає час на сервер (у фоні)."""
+        self.lb_init()
+        self.lb_ack, self.lb_ack_seen = None, False
+        if time.time() - self.lb_fail_t < 30:
+            self.lb_ack_seen = True
+            return
+        addr, ident = self.sv["server"], self.lb_ident()
+        bulk = None if self.lb_synced else self.lb_bulk_msg()
+
+        def run():
+            try:
+                msgs = [self.lb_hello()]
+                if bulk:
+                    msgs.append(bulk)
+                q = {"t": "lb_submit", "lvl": i, "time": round(t, 2), "deaths": deaths}
+                q.update(ident)
+                msgs.append(q)
+                r = lb_exchange(addr, msgs, "lb_ack", 5.0)
+                if r:
+                    if bulk:
+                        self.lb_synced = True
+                    self.lb_ack = r
+                    self.lb_cache.clear()
+                else:
+                    self.lb_fail_t = time.time()
+            except Exception:
+                self.lb_fail_t = time.time()
+        threading.Thread(target=run, daemon=True).start()
+
+    # --- ввід ------------------------------------------------------------------------
+    def key_lb(self, n):
+        self.lb_init()
+        if n in ("left", "right", "tab"):
+            self.lb_tab = (self.lb_tab + (-1 if n == "left" else 1)) % 3
+            self.lb_scroll = 0
+            self.lb_fetch()
+        elif n in ("up", "down"):
+            d = -1 if n == "up" else 1
+            if self.lb_tab == 1:
+                self.lb_lvl = (self.lb_lvl + d) % len(LEVELS)
+                self.lb_fetch()
+            elif self.lb_tab == 2:
+                self.lb_scroll = max(0, min(len(LEVELS) - 1, self.lb_scroll + d))
+        elif n == "r":
+            self.lb_fetch(True)
+        elif n in ("enter", "space"):
+            self.start_edit(tr("mp_server"), self.sv["server"], 40,
+                            lambda s: (self.sv.__setitem__("server", s or "127.0.0.1:7777"), self.lb_cache.clear(), self.lb_fetch(True)))
+        elif n == "esc":
+            self.go("menu", 6)
+
+    # --- малювання ------------------------------------------------------------------
+    def lb_row(self, y, rank, skin, name, a, b, me=False, w=0.76):
+        T = self.T
+        x0, x1 = self.cw * (0.5 - w / 2), self.cw * (0.5 + w / 2)
+        medal = LB_MEDAL[rank - 1] if 1 <= rank <= 3 else None
+        self.panel(x0, y - T * 0.52, x1, y + T * 0.52, medal or (GREEN if me else EDGE), "#2a2548" if me else PANEL)
+        if medal:
+            self.panel(x0 + T * 0.2, y - T * 0.36, x0 + T * 1.05, y + T * 0.36, medal, medal)
+            self.text(x0 + T * 0.62, y, str(rank), "m", "#1b1830")
+        else:
+            self.text(x0 + T * 0.62, y, "#%d" % rank, "s", DIM)
+        try:
+            self.canvas.create_image(int(x0 + T * 1.9), int(y), image=self.skin_sprites(int(skin) % len(SKINS))["p_idle_R"], anchor="center")
+        except Exception:
+            pass
+        shim = rank == 1 and int(self.clock * 3) % 2 == 0
+        self.text(x0 + T * 2.8, y, ("★ " if rank == 1 else "") + str(name), "m", "#fff1b0" if shim else (medal or (GREEN if me else TEXT)), "w")
+        self.text(x1 - T * 4.6, y, str(a), "s", DIM, "e")
+        self.text(x1 - T * 0.4, y, str(b), "m", GOLD if rank == 1 else TEXT, "e")
+
+    def draw_lb(self):
+        self.lb_init()
+        T = self.T
+        self.draw_bg(0)
+        hot = int(self.clock * 2.5) % 2 == 0
+        self.text(self.cw // 2, T * 0.8, "★ " + tr("records").upper() + " ★", "l", GOLD if hot else "#fff1b0")
+        tabs = [tr("lb_all"), tr("lb_level"), tr("lb_mine")]
+        tw = self.cw * 0.25
+        for k, name in enumerate(tabs):
+            x = self.cw / 2 + (k - 1) * (tw + T * 0.3) - tw / 2
+            on = k == self.lb_tab
+            self.panel(x, T * 1.5, x + tw, T * 2.5, GOLD if on else EDGE, "#2a2548" if on else PANEL)
+            self.text(x + tw / 2, T * 2.0, name, "s", GOLD if on else DIM)
+        y0, step = T * 4.0, T * 1.2
+        if self.lb_tab == 2:
+            self.lb_draw_mine(y0, step)
+        else:
+            key = self.lb_key_now()
+            c = self.lb_cache.get(key)
+            if self.lb_tab == 1:
+                self.text(self.cw // 2, T * 3.2, "◄ %d / %d  %s ►" % (self.lb_lvl + 1, len(LEVELS), pick(LEVELS[self.lb_lvl]["name"])), "m", GOLD)
+            if c:
+                self.lb_draw_rows(c[1], key, y0, step)
+            elif key in self.lb_err or (not self.lb_busy.get(key) and c is None and key in self.lb_err):
+                self.text(self.cw // 2, self.ch * 0.45, tr("lb_noconn", self.sv["server"]), "m", RED, width=int(self.cw * 0.8))
+                self.text(self.cw // 2, self.ch * 0.55, tr("lb_noconn2"), "s", DIM, width=int(self.cw * 0.8))
+            else:
+                dots = "." * (1 + int(self.clock * 3) % 3)
+                self.text(self.cw // 2, self.ch * 0.45, tr("lb_loading") + dots, "m", GOLD)
+        self.footer(tr("lb_hint"))
+
+    def lb_draw_rows(self, r, key, y0, step):
+        T = self.T
+        rows, me = r.get("rows", []), r.get("me")
+        allk = key[0] == "all"
+        if allk:
+            total = r.get("total_levels", len(LEVELS))
+            self.text(self.cw // 2, T * 3.2, tr("lb_players", r.get("n", 0)) + ("   " + tr("lb_you_rank", me[0]) if me else ""), "s", DIM)
+        if not rows:
+            self.text(self.cw // 2, self.ch * 0.45, tr("lb_empty"), "m", GOLD)
+            return
+        for k, row in enumerate(rows):
+            y = y0 + k * step
+            if allk:
+                done = row[2]
+                self.lb_row(y, k + 1, row[1], row[0], "%d/%d" % (done, total) + ("  " + tr("lb_finished") if done >= total else ""),
+                            fmt_hms(row[3]), me is not None and me[0] == k + 1)
+            else:
+                self.lb_row(y, k + 1, row[1], row[0], "%s %d" % (tr("deaths"), row[3]), fmt_rec(row[2]), me is not None and me[0] == k + 1)
+        if me and me[0] > len(rows):
+            y = y0 + len(rows) * step + T * 0.3
+            self.text(self.cw // 2, y - T * 0.5, "· · ·", "s", DIM)
+            if allk:
+                self.lb_row(y + T * 0.4, me[0], me[2], me[1], "%d/%d" % (me[3], total), fmt_hms(me[4]), True)
+            else:
+                self.lb_row(y + T * 0.4, me[0], me[2], me[1], "", fmt_rec(me[3]), True)
+
+    def lb_draw_mine(self, y0, step):
+        T, sv = self.T, self.sv
+        lv = sv.d["lv"]
+        done = [(int(k), v) for k, v in lv.items() if "best" in v]
+        tot = sum(v["best"] for _, v in done)
+        self.text(self.cw // 2, T * 3.2, "%s: %d/%d   %s: %s" % (tr("lb_levels"), len(done), len(LEVELS), tr("lb_total"), fmt_hms(tot)), "s", GOLD)
+        vis = max(3, int((self.ch - T * 1.8 - y0) / (step * 0.8)))
+        first = max(0, min(self.lb_scroll, len(LEVELS) - vis))
+        for k in range(first, min(len(LEVELS), first + vis)):
+            y = y0 + (k - first) * step * 0.8
+            v = lv.get(str(k))
+            x0, x1 = self.cw * 0.12, self.cw * 0.88
+            self.panel(x0, y - T * 0.4, x1, y + T * 0.4, GRADE_COL[v.get("grade", "")] if v else EDGE)
+            self.text(x0 + T * 0.4, y, "%d" % (k + 1), "s", TEXT if v else DIM, "w")
+            self.text(x0 + T * 2.2, y, pick(LEVELS[k]["name"])[:34], "xs", TEXT if v else DIM, "w")
+            if v:
+                par = level_par(k)
+                self.text(x1 - T * 5.2, y, "%s %s" % (v.get("grade", ""), "*" * v.get("stars", 0)), "xs", GRADE_COL[v.get("grade", "")], "e")
+                self.text(x1 - T * 0.4, y, fmt_rec(v["best"]), "s", GREEN if v["best"] <= par else GOLD, "e")
+            else:
+                self.text(x1 - T * 0.4, y, "—", "s", DIM, "e")
+        if len(LEVELS) > vis:
+            bx, h = self.cw * 0.9, vis * step * 0.8
+            self.panel(bx, y0 - T * 0.4, bx + T * 0.25, y0 - T * 0.4 + h, EDGE)
+            hh = h * vis / len(LEVELS)
+            yy = y0 - T * 0.4 + (h - hh) * first / max(1, len(LEVELS) - vis)
+            self.panel(bx, yy, bx + T * 0.25, yy + hh, GOLD)
+
+
 
 # ----------------------------------------------------------------------------
 #  Сервер мультиплеєра (вбудований: --server або кнопка «Створити сервер тут»)
@@ -24999,6 +25306,8 @@ def handle(c, m):
             c.send({"t": "err", "code": "version", "msg": "version"})
         c.name, c.skin = clean(m.get("name")), int(m.get("skin", 0)) % len(pd.SKINS)
         c.send({"t": "welcome", "id": c.id})
+    elif t in ("lb_submit", "lb_bulk", "lb_get"):
+        lb_handle(c, m)
     elif t == "rooms":
         c.send({"t": "rooms", "rooms": [{"code": r.code, "mode": r.mode, "level": r.level, "n": len(r.members),
                                          "host": r.host.name} for r in ROOMS.values()
@@ -25246,6 +25555,7 @@ def lan_beacon(port):
 
 def server_start(port):
     """Запускає сервер у фонових потоках. Повертає сокет або кидає OSError (порт зайнятий)."""
+    lb_load()
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", port))
@@ -25295,11 +25605,130 @@ def local_ip():
         return "127.0.0.1"
 
 
+# ----------------------------------------------------------------------------
+#  Таблиця рекордів (зберігається на сервері у файлі поруч із збереженням гри)
+# ----------------------------------------------------------------------------
+LB_FILE = os.path.join(os.path.dirname(SAVE_PATH), "pixel_leaderboard.json")
+LB = {}                       # uid -> {"name", "skin", "lv": {"рівень": [час, смерті]}}
+LB_LOADED = [False]
+
+
+def lb_load():
+    if LB_LOADED[0]:
+        return
+    LB_LOADED[0] = True
+    try:
+        with open(LB_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            LB.update(d)
+    except Exception:
+        pass
+
+
+def lb_save():
+    try:
+        tmp = LB_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(LB, f, ensure_ascii=False)
+        os.replace(tmp, LB_FILE)
+    except Exception:
+        pass
+
+
+def lb_uid(m):
+    u = "".join(ch for ch in str(m.get("uid", "")) if ch.isalnum())[:32]
+    return u if len(u) >= 8 else ""
+
+
+def lb_ok(i, t):
+    try:
+        if not (isinstance(i, int) and 0 <= i < len(pd.LEVELS)):
+            return False
+        t = float(t)
+        return 3.0 <= t <= 36000.0 and t >= 0.2 * pd.level_par(i)
+    except Exception:
+        return False
+
+
+def lb_put(uid, name, skin, i, t, d):
+    """Повертає True, якщо це новий найкращий час гравця на цьому рівні."""
+    if uid not in LB and len(LB) >= 20000:
+        return False
+    p = LB.setdefault(uid, {"name": name, "skin": 0, "lv": {}})
+    p["name"], p["skin"] = name, skin
+    old = p["lv"].get(str(i))
+    t = round(float(t), 2)
+    if old is None or t < old[0]:
+        p["lv"][str(i)] = [t, max(0, min(int(d), 9999))]
+        return True
+    return False
+
+
+def lb_level_rank(i):
+    rows = sorted(((p["lv"][str(i)][0], p["lv"][str(i)][1], p["name"], p["skin"], u)
+                   for u, p in LB.items() if str(i) in p["lv"]))
+    return rows
+
+
+def lb_overall_rank():
+    rows = [(-len(p["lv"]), round(sum(v[0] for v in p["lv"].values()), 2), p["name"], p["skin"], u)
+            for u, p in LB.items() if p["lv"]]
+    rows.sort()
+    return rows
+
+
+def lb_handle(c, m):
+    t = m.get("t")
+    uid = lb_uid(m)
+    if not uid:
+        return
+    name, skin = clean(m.get("name") or c.name), int(m.get("skin", c.skin or 0)) % len(pd.SKINS)
+    if t == "lb_submit":
+        i, tm = m.get("lvl"), m.get("time")
+        if not lb_ok(i, tm):
+            c.send({"t": "lb_ack", "lvl": i, "rank": 0, "n": 0, "new": False})
+            return
+        new = lb_put(uid, name, skin, i, tm, m.get("deaths", 0))
+        if new:
+            lb_save()
+        rows = lb_level_rank(i)
+        rank = next((k + 1 for k, r in enumerate(rows) if r[4] == uid), 0)
+        c.send({"t": "lb_ack", "lvl": i, "rank": rank, "n": len(rows), "new": new})
+    elif t == "lb_bulk":
+        ch = False
+        for it in (m.get("items") or [])[:400]:
+            try:
+                if lb_ok(it[0], it[1]) and lb_put(uid, name, skin, int(it[0]), it[1], it[2]):
+                    ch = True
+            except Exception:
+                pass
+        if uid in LB:
+            LB[uid]["name"], LB[uid]["skin"] = name, skin
+        if ch:
+            lb_save()
+    elif t == "lb_get":
+        kind = m.get("kind")
+        if kind == "all":
+            rows = lb_overall_rank()
+            out = [[r[2], r[3], -r[0], r[1]] for r in rows[:10]]
+            me = next(([k + 1, r[2], r[3], -r[0], r[1]] for k, r in enumerate(rows) if r[4] == uid), None)
+            c.send({"t": "lb", "kind": "all", "rows": out, "me": me, "n": len(rows), "total_levels": len(pd.LEVELS)})
+        else:
+            i = m.get("lvl")
+            if not (isinstance(i, int) and 0 <= i < len(pd.LEVELS)):
+                return
+            rows = lb_level_rank(i)
+            out = [[r[2], r[3], r[0], r[1]] for r in rows[:10]]
+            me = next(([k + 1, r[2], r[3], r[0], r[1]] for k, r in enumerate(rows) if r[4] == uid), None)
+            c.send({"t": "lb", "kind": "lvl", "lvl": i, "rows": out, "me": me, "n": len(rows)})
+
+
 
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.3.0"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
@@ -25420,7 +25849,7 @@ def relaunch():
 
 
 
-class App(Core, Menus, Play, Multi):
+class App(Core, Menus, Play, Multi, Leaderboard):
     def __init__(self):
         self.init_core()
         self.init_menus()
