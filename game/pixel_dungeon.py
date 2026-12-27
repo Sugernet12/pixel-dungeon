@@ -22438,6 +22438,11 @@ class Save:
             self.d["st"].setdefault(k, 0)
         if 0 not in self.d["skins"]:
             self.d["skins"].append(0)
+        try:                                   # скіни, умови яких уже виконано (наприклад, після виправлення умов)
+            if self.check_skins():
+                self.save()
+        except Exception:
+            pass
 
     def save(self):
         try:
@@ -22526,7 +22531,7 @@ class Save:
         if kind == "plevel":
             return self.plevel()[0]
         if kind == "world1":
-            return sum(1 for i in range(8) if str(i) in lv)
+            return len(lv)
         if kind == "deaths":
             return s["deaths"]
         if kind == "race_wins":
@@ -25743,7 +25748,7 @@ def lb_handle(c, m):
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
