@@ -25005,6 +25005,19 @@ class Leaderboard:
             self.lb_synced, self.lb_tab, self.lb_lvl, self.lb_scroll = False, 0, 0, 0
             self.lb_ack, self.lb_ack_seen, self.lb_fail_t = None, True, 0.0
 
+    def lb_local_server(self):
+        """Якщо адреса сервера — цей самий комп'ютер, а сервера ще нема, тихо запускаємо його (рекорди працюють і наодинці)."""
+        try:
+            host = self.sv["server"].strip().rpartition(":")[0] or self.sv["server"].strip()
+            if host in ("127.0.0.1", "localhost") and getattr(self, "hosting", None) is None:
+                port = int(self.sv["server"].rpartition(":")[2]) if self.sv["server"].rpartition(":")[2].isdigit() else DEFAULT_PORT
+                try:
+                    self.hosting = server_start(port)
+                except OSError:
+                    self.hosting = False             # порт зайнятий: сервер уже працює
+        except Exception:
+            pass
+
     def lb_ident(self):
         return {"uid": self.sv["uid"], "name": self.sv["name"], "skin": self.sv["skin"]}
 
@@ -25035,6 +25048,7 @@ class Leaderboard:
         c = self.lb_cache.get(key)
         if (not force and c and time.time() - c[0] < 20) or self.lb_busy.get(key):
             return
+        self.lb_local_server()
         self.lb_busy[key] = True
         self.lb_err.pop(key, None)
         addr, ident = self.sv["server"], self.lb_ident()
@@ -25067,6 +25081,7 @@ class Leaderboard:
         if time.time() - self.lb_fail_t < 30:
             self.lb_ack_seen = True
             return
+        self.lb_local_server()
         addr, ident = self.sv["server"], self.lb_ident()
         bulk = None if self.lb_synced else self.lb_bulk_msg()
 
@@ -25728,7 +25743,7 @@ def lb_handle(c, m):
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""

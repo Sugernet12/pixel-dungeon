@@ -1,8 +1,8 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "3a74ad188803a7f684d4ce317d4c17928f3179b6beb843805afd4a22530d5aba"
+    "pixel_dungeon.py": "afb91857546313bfa0afb68cd9ab59640aeddf866475c414470ab31538435d61"
   },
-  "notes": "1.3.0: таблиця рекордів"
+  "notes": "1.3.1: рекорди працюють без окремого сервера"
 }
