@@ -1,10 +1,10 @@
 {
-  "version": "1.5.2",
+  "version": "1.5.3",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "adf213a3410b67ada06a085e4336e0da7dfd4557abc0ddcd3a32b11f023712f8",
-    "pixel_dungeon_web.html": "87d4fb02af75ae63aa14bb86da5b6725b7531cd0ee60bb076445407691f3e16a",
+    "pixel_dungeon.py": "60f0e1f6a088176aa3be9398f7157b46bf6e8c9a76575351b1246b2e2ff230cb",
+    "pixel_dungeon_web.html": "f9f6f3980b806c64d6d640f58d74b7cee01d3dfbe7c7cd9016e934f86301d5ac",
     "publish_manifest.py": "24709a2c3953c019629eb3177c068dff1a947bde00815ec3890680d40edd4b69"
   },
-  "notes": "1.5.2: рекорди на телефоні, підказки підключення"
+  "notes": "1.5.3: поле введення адреси сервера на телефоні"
 }
