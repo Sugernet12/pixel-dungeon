@@ -1,8 +1,10 @@
 {
-  "version": "1.3.2",
+  "version": "1.5.2",
   "base": "https://raw.githubusercontent.com/Sugernet12/pixel-dungeon/main/game/",
   "files": {
-    "pixel_dungeon.py": "91ff4387d2fb8b1dbea09f7dd22cf33e56b388147861d0812be40be72e8af5ef"
+    "pixel_dungeon.py": "adf213a3410b67ada06a085e4336e0da7dfd4557abc0ddcd3a32b11f023712f8",
+    "pixel_dungeon_web.html": "87d4fb02af75ae63aa14bb86da5b6725b7531cd0ee60bb076445407691f3e16a",
+    "publish_manifest.py": "24709a2c3953c019629eb3177c068dff1a947bde00815ec3890680d40edd4b69"
   },
-  "notes": "1.3.2: виправлено умови скінів"
+  "notes": "1.5.2: рекорди на телефоні, підказки підключення"
 }

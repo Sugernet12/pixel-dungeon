@@ -15,6 +15,7 @@ Controls / Керування:
 import base64
 import binascii
 import copy
+import hashlib
 import json
 import math
 import os
@@ -24484,7 +24485,7 @@ class Multi:
                 self.hosting = False
         self.host_ip = local_ip()
         self.sv["server"] = "127.0.0.1:%d" % port
-        self.mp_msg = tr("mp_hosting", self.host_ip, port)
+        self.mp_msg = tr("mp_hosting", self.host_ip, port) + "   |   Android: http://%s:%d" % (self.host_ip, WEB_PORT)
         self.net = NetClient()
         self.net.connect(self.sv["server"], self.sv["name"], self.sv["skin"])
 
@@ -25591,6 +25592,7 @@ def server_start(port):
     threading.Thread(target=game_loop, daemon=True).start()
     threading.Thread(target=accept_loop, daemon=True).start()
     threading.Thread(target=lan_beacon, args=(port,), daemon=True).start()
+    web_start()
     return srv
 
 
@@ -25744,11 +25746,203 @@ def lb_handle(c, m):
             c.send({"t": "lb", "kind": "lvl", "lvl": i, "rows": out, "me": me, "n": len(rows)})
 
 
+# ----------------------------------------------------------------------------
+#  Веб-сервер для Android/браузера: роздає веб-версію гри й приймає WebSocket (таблиця рекордів)
+# ----------------------------------------------------------------------------
+WEB_PORT = 7780
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WEB_NAME = "pixel_dungeon_web.html"
+_WEB_CACHE = {}
+
+
+class WsConn(Conn):
+    def send(self, obj):
+        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        n = len(data)
+        hdr = b"\x81" + (bytes([n]) if n < 126 else b"\x7e" + struct.pack(">H", n) if n < 65536 else b"\x7f" + struct.pack(">Q", n))
+        with self.wl:
+            try:
+                self.sock.sendall(hdr + data)
+            except Exception:
+                pass
+
+
+def web_find(name):
+    dirs = []
+    try:
+        dirs.append(os.path.dirname(os.path.abspath(sys.argv[0])))
+    except Exception:
+        pass
+    exe = os.path.dirname(os.path.abspath(sys.executable))
+    for d in (os.getcwd(), os.path.join(os.getcwd(), "game"), exe, os.path.join(exe, "game"), os.path.dirname(SAVE_PATH)):
+        dirs.append(d)
+    for d in dirs:
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def web_icon(size):
+    px = pd.skin_pixels(pd.DEFAULT_SPEC, pd.SKINS[0]["pal"], "idle")
+    return pd.skin_png(px, max(1, size // 12), False)
+
+
+def web_body(path):
+    """-> (тип, байти) або None"""
+    if path in ("/", "/index.html", "/" + WEB_NAME):
+        f = web_find(WEB_NAME)
+        if not f:
+            return "text/plain; charset=utf-8", ("Файл %s не знайдено поруч із грою.\n%s not found next to the game." % (WEB_NAME, WEB_NAME)).encode("utf-8")
+        m = os.path.getmtime(f)
+        c = _WEB_CACHE.get(f)
+        if not c or c[0] != m:
+            _WEB_CACHE[f] = c = (m, open(f, "rb").read())
+        return "text/html; charset=utf-8", c[1]
+    if path == "/manifest.webmanifest":
+        man = {"name": "Піксельне підземелля", "short_name": "Pixel Dungeon", "start_url": "/", "display": "fullscreen",
+               "orientation": "landscape", "background_color": "#14121f", "theme_color": "#14121f",
+               "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+                         {"src": "icon-512.png", "sizes": "504x504", "type": "image/png"}]}
+        return "application/manifest+json", json.dumps(man, ensure_ascii=False).encode("utf-8")
+    if path == "/icon-192.png":
+        return "image/png", web_icon(192)
+    if path == "/icon-512.png":
+        return "image/png", web_icon(504)
+    if path == "/sw.js":
+        return "application/javascript", b"self.addEventListener('fetch',function(e){});"
+    return None
+
+
+def web_http(sock, path, accept_gzip):
+    path = path.split("?", 1)[0]
+    r = web_body(path)
+    if r is None:
+        body, ctype, code = b"not found", "text/plain", "404 Not Found"
+    else:
+        ctype, body = r
+        code = "200 OK"
+    enc = ""
+    if accept_gzip and len(body) > 2000 and code.startswith("200"):
+        co = zlib.compressobj(6, zlib.DEFLATED, 31)
+        body = co.compress(body) + co.flush()
+        enc = "Content-Encoding: gzip\r\n"
+    head = "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n%sCache-Control: no-cache\r\nConnection: close\r\n\r\n" % (code, ctype, len(body), enc)
+    sock.sendall(head.encode("latin-1") + body)
+
+
+def _recvn(sock, n):
+    buf = b""
+    while len(buf) < n:
+        d = sock.recv(n - len(buf))
+        if not d:
+            raise EOFError
+        buf += d
+    return buf
+
+
+def ws_loop(sock):
+    c = WsConn(sock)
+    msg = b""
+    try:
+        while True:
+            b1, b2 = _recvn(sock, 2)
+            op, n = b1 & 0x0f, b2 & 0x7f
+            if n == 126:
+                n = struct.unpack(">H", _recvn(sock, 2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", _recvn(sock, 8))[0]
+            if n > (1 << 20):
+                break
+            mask = _recvn(sock, 4) if b2 & 0x80 else b"\0\0\0\0"
+            data = bytearray(_recvn(sock, n))
+            for i in range(len(data)):
+                data[i] ^= mask[i & 3]
+            if op == 8:
+                break
+            if op == 9:
+                with c.wl:
+                    sock.sendall(b"\x8a" + bytes([len(data)]) + bytes(data))
+                continue
+            if op in (1, 0, 2):
+                msg += bytes(data)
+                if b1 & 0x80:
+                    try:
+                        m = json.loads(msg.decode("utf-8"))
+                    except Exception:
+                        m = None
+                    msg = b""
+                    if isinstance(m, dict):
+                        with LOCK:
+                            try:
+                                handle(c, m)
+                            except Exception:
+                                import traceback
+                                traceback.print_exc()
+    except Exception:
+        pass
+    with LOCK:
+        leave(c)
+
+
+def web_client(sock, addr):
+    try:
+        sock.settimeout(15)
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < 16384:
+            d = sock.recv(4096)
+            if not d:
+                return
+            buf += d
+        lines = buf.split(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")
+        method, path = lines[0].split(" ")[:2]
+        hd = {}
+        for l in lines[1:]:
+            if ":" in l:
+                k, v = l.split(":", 1)
+                hd[k.strip().lower()] = v.strip()
+        if hd.get("upgrade", "").lower() == "websocket" and "sec-websocket-key" in hd:
+            acc = base64.b64encode(hashlib.sha1((hd["sec-websocket-key"] + WS_GUID).encode()).digest()).decode()
+            sock.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                          "Sec-WebSocket-Accept: %s\r\n\r\n" % acc).encode())
+            sock.settimeout(None)
+            ws_loop(sock)
+        else:
+            web_http(sock, path, "gzip" in hd.get("accept-encoding", ""))
+    except Exception:
+        pass
+    try:
+        sock.close()
+    except Exception:
+        pass
+
+
+def web_start(port=WEB_PORT):
+    """Окремий порт для браузера/Android. Якщо зайнятий — тихо пропускаємо."""
+    try:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", port))
+        srv.listen(32)
+    except OSError:
+        return None
+
+    def loop():
+        while True:
+            try:
+                s, a = srv.accept()
+            except Exception:
+                return
+            threading.Thread(target=web_client, args=(s, a), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+    return srv
+
+
 
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.5.2"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
