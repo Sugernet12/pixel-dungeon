@@ -22249,7 +22249,11 @@ STR = {
     "s_deaths": ("Смертей", "Deaths"), "s_stomps": ("Слизів розчавлено", "Slimes squashed"),
     "s_time": ("Годин у грі", "Hours played"), "s_races": ("Перегонів", "Races"), "s_race_wins": ("Перемог у перегонах", "Race wins"),
     "s_pvp": ("PvP-матчів", "PvP matches"), "s_pvp_wins": ("Перемог у PvP", "PvP wins"),
-    "mp_title": ("МУЛЬТИПЛЕЄР", "MULTIPLAYER"), "mp_server": ("Сервер (адреса:порт)", "Server (host:port)"),
+    "mp_title": ("МУЛЬТИПЛЕЄР", "MULTIPLAYER"), "mp_create_server": ("Створити сервер (ПК і телефони)", "Start server (PC and phones)"),
+    "mp_server_on": ("СЕРВЕР ЗАПУЩЕНО", "SERVER RUNNING"), "mp_srv_pc": ("Друзі з ПК-гри (Мультиплеєр → Ввести IP):", "Friends in the PC game (Multiplayer → Enter IP):"),
+    "mp_srv_phone": ("Телефон: відкрий у браузері", "Phone: open in the browser"), "mp_srv_qr": ("або наведи камеру на QR", "or scan the QR with the camera"),
+    "mp_srv_fw": ("Не підключається? Дозволь гру в брандмауері Windows (приватні мережі).", "Can't connect? Allow the game in Windows Firewall (private networks)."),
+    "mp_srv_other": ("Інші адреси ПК:", "Other PC addresses:"), "mp_server": ("Сервер (адреса:порт)", "Server (host:port)"),
     "mp_connect": ("Підключитись", "Connect"), "mp_connecting": ("Підключення…", "Connecting…"),
     "mp_failed": ("Не вдалося підключитись: %s", "Could not connect: %s"), "mp_lost": ("З'єднання втрачено", "Connection lost"),
     "mp_rooms": ("Кімнати", "Rooms"), "mp_create": ("Створити кімнату", "Create room"),
@@ -22748,6 +22752,161 @@ class LanScan:
         except Exception:
             pass
         self.sock = None
+
+
+# ----------------------------------------------------------------------------
+#  Мінімальний генератор QR-коду (байтовий режим, корекція L, версії 1–5) — без сторонніх бібліотек
+# ----------------------------------------------------------------------------
+_QR_CAP = {1: (19, 7), 2: (34, 10), 3: (55, 15), 4: (80, 20), 5: (108, 26)}      # версія: (дані, ЕС) — один блок
+
+
+def _qr_rs(data, nec):
+    exp, log = [0] * 512, [0] * 256
+    x = 1
+    for i in range(255):
+        exp[i] = x
+        log[x] = i
+        x <<= 1
+        if x & 0x100:
+            x ^= 0x11d
+    for i in range(255, 512):
+        exp[i] = exp[i - 255]
+    gen = [1]
+    for i in range(nec):
+        nxt = [0] * (len(gen) + 1)
+        for j, g in enumerate(gen):
+            nxt[j] ^= g
+            if g:
+                nxt[j + 1] ^= exp[log[g] + i]
+        gen = nxt
+    rem = [0] * nec
+    for b in data:
+        f = b ^ rem[0]
+        rem = rem[1:] + [0]
+        if f:
+            for j in range(nec):
+                if gen[j + 1]:
+                    rem[j] ^= exp[log[gen[j + 1]] + log[f]]
+    return rem
+
+
+def qr_matrix(text):
+    """-> список рядків (списки bool, True = темний модуль) або None, якщо текст задовгий"""
+    raw = text.encode("utf-8")
+    ver = next((v for v in range(1, 6) if len(raw) <= _QR_CAP[v][0] - 2), None)
+    if ver is None:
+        return None
+    ndata, nec = _QR_CAP[ver]
+    bits = "0100" + format(len(raw), "08b") + "".join(format(b, "08b") for b in raw)
+    bits += "0" * min(4, ndata * 8 - len(bits))
+    bits += "0" * (-len(bits) % 8)
+    cw = [int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)]
+    pad = 0
+    while len(cw) < ndata:
+        cw.append((0xEC, 0x11)[pad & 1])
+        pad += 1
+    cw += _qr_rs(cw, nec)
+    size = 17 + 4 * ver
+    mod = [[False] * size for _ in range(size)]
+    fn = [[False] * size for _ in range(size)]
+
+    def put(x, y, dark):
+        if 0 <= x < size and 0 <= y < size:
+            mod[y][x] = dark
+            fn[y][x] = True
+
+    for i in range(size):
+        put(6, i, i % 2 == 0)
+        put(i, 6, i % 2 == 0)
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                put(cx + dx, cy + dy, max(abs(dx), abs(dy)) not in (2, 4))
+    if ver >= 2:
+        a = size - 7
+        for dy in range(-2, 3):
+            for dx in range(-2, 3):
+                put(a + dx, a + dy, max(abs(dx), abs(dy)) != 1)
+
+    def fmt(mask):
+        data = (1 << 3) | mask                      # рівень L = 01
+        rem = data
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        v = ((data << 10) | rem) ^ 0x5412
+        g = lambda i: (v >> i) & 1 == 1
+        for i in range(6):
+            put(8, i, g(i))
+        put(8, 7, g(6))
+        put(8, 8, g(7))
+        put(7, 8, g(8))
+        for i in range(9, 15):
+            put(14 - i, 8, g(i))
+        for i in range(8):
+            put(size - 1 - i, 8, g(i))
+        for i in range(8, 15):
+            put(8, size - 15 + i, g(i))
+        put(8, size - 8, True)
+
+    fmt(0)
+    i = 0
+    right = size - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in range(2):
+                x = right - j
+                y = size - 1 - vert if ((right + 1) & 2) == 0 else vert
+                if not fn[y][x] and i < len(cw) * 8:
+                    mod[y][x] = (cw[i >> 3] >> (7 - (i & 7))) & 1 == 1
+                    i += 1
+        right -= 2
+    masks = [lambda x, y: (x + y) % 2 == 0, lambda x, y: y % 2 == 0, lambda x, y: x % 3 == 0,
+             lambda x, y: (x + y) % 3 == 0, lambda x, y: (x // 3 + y // 2) % 2 == 0,
+             lambda x, y: x * y % 2 + x * y % 3 == 0, lambda x, y: (x * y % 2 + x * y % 3) % 2 == 0,
+             lambda x, y: ((x + y) % 2 + x * y % 3) % 2 == 0]
+
+    def penalty(m):
+        p = 0
+        for grid in (m, [list(r) for r in zip(*m)]):
+            for row in grid:
+                run = 1
+                for k in range(1, size):
+                    if row[k] == row[k - 1]:
+                        run += 1
+                    else:
+                        if run >= 5:
+                            p += run - 2
+                        run = 1
+                if run >= 5:
+                    p += run - 2
+                s = "".join("1" if c else "0" for c in row)
+                p += 40 * (s.count("10111010000") + s.count("00001011101"))
+        for y in range(size - 1):
+            for x in range(size - 1):
+                if m[y][x] == m[y][x + 1] == m[y + 1][x] == m[y + 1][x + 1]:
+                    p += 3
+        dark = sum(sum(r) for r in m)
+        p += (abs(dark * 20 - size * size * 10) // (size * size)) * 10
+        return p
+
+    best = None
+    base = [r[:] for r in mod]
+    for mk in range(8):
+        cand = [r[:] for r in base]
+        f = masks[mk]
+        for y in range(size):
+            for x in range(size):
+                if not fn[y][x] and f(x, y):
+                    cand[y][x] = not cand[y][x]
+        mod = cand
+        fmt(mk)
+        cand = [r[:] for r in mod]
+        pen = penalty(cand)
+        if best is None or pen < best[0]:
+            best = (pen, cand)
+    return best[1]
 
 
 
@@ -24082,7 +24241,7 @@ class Play:
         self.audio.update(dt)
         if self.state == "play":
             self.update_play(dt)
-        elif self.state == "mp_play" or self.state in ("mp_start", "mp_search", "mp_connect", "mp_rooms", "mp_room", "mp_results"):
+        elif self.state == "mp_play" or self.state in ("mp_start", "mp_server", "mp_search", "mp_connect", "mp_rooms", "mp_room", "mp_results"):
             self.update_mp(dt)
         elif self.state == "clear":
             self.update_particles(dt, self.world)
@@ -24361,20 +24520,22 @@ class Multi:
     # --- простий вхід: «Створити кімнату» / «Приєднатися» (авто-пошук) --------------------------
     def key_mp_start(self, n):
         if n == "up":
-            self.sel = (self.sel - 1) % 5
+            self.sel = (self.sel - 1) % 6
         elif n == "down":
-            self.sel = (self.sel + 1) % 5
+            self.sel = (self.sel + 1) % 6
         elif n in ("enter", "space"):
             if self.sel == 0:
                 self.auto_create = True
                 self.host_here()
             elif self.sel == 1:
+                self.start_server_screen()
+            elif self.sel == 2:
                 self.mp_msg = ""
                 self.search_t = 0.0
                 self.go("mp_search", 0)
-            elif self.sel == 2:
-                self.start_edit(tr("pname"), self.sv["name"], 12, lambda s: self.sv.__setitem__("name", s or "Player"))
             elif self.sel == 3:
+                self.start_edit(tr("pname"), self.sv["name"], 12, lambda s: self.sv.__setitem__("name", s or "Player"))
+            elif self.sel == 4:
                 self.go("mp_connect", 2)
             else:
                 self.go("menu", 2)
@@ -24385,12 +24546,12 @@ class Multi:
         T = self.T
         self.draw_bg(0)
         self.text(self.cw // 2, T * 1.3, tr("mp_title"), "l", GOLD)
-        rows = [(tr("mp_create_room"), None), (tr("mp_join_search"), None), (tr("pname"), self.sv["name"]),
+        rows = [(tr("mp_create_room"), None), (tr("mp_create_server"), None), (tr("mp_join_search"), None), (tr("pname"), self.sv["name"]),
                 (tr("mp_manual"), None), (tr("back"), None)]
-        self.draw_list([r[0] for r in rows], self.sel, T * 3.6, T * 1.3, 0.8, [r[1] for r in rows])
+        self.draw_list([r[0] for r in rows], self.sel, T * 3.2, T * 1.15, 0.8, [r[1] for r in rows])
         if self.mp_msg:
-            self.text(self.cw // 2, T * 10.0, self.mp_msg, "s", GOLD, width=int(self.cw * 0.8))
-        self.text(self.cw // 2, T * 11.4, tr("mp_help"), "xs", DIM, width=int(self.cw * 0.9))
+            self.text(self.cw // 2, T * 10.3, self.mp_msg, "s", GOLD, width=int(self.cw * 0.8))
+        self.text(self.cw // 2, T * 11.5, tr("mp_help"), "xs", DIM, width=int(self.cw * 0.9))
         self.footer(tr("settings_hint"))
         if self.editing:
             self.draw_edit()
@@ -24488,6 +24649,76 @@ class Multi:
         self.mp_msg = tr("mp_hosting", self.host_ip, port) + "   |   Android: http://%s:%d" % (self.host_ip, WEB_PORT)
         self.net = NetClient()
         self.net.connect(self.sv["server"], self.sv["name"], self.sv["skin"])
+
+    # --- «Створити сервер»: показує адреси й QR-код для телефона ------------------------------------
+    def start_server_screen(self):
+        port = DEFAULT_PORT
+        if getattr(self, "hosting", None) is None:
+            try:
+                self.hosting = server_start(port)
+            except OSError as ex:
+                if getattr(ex, "errno", 0) not in (98, 10048, 48):
+                    self.mp_msg = tr("mp_failed", ex)
+                    return
+                self.hosting = False
+        self.host_ip = local_ip()
+        self.mp_msg = ""
+        self.qr_cache = None
+        self.go("mp_server", 0)
+
+    def key_mp_server(self, n):
+        if n in ("up", "down"):
+            self.sel = (self.sel + 1) % 2
+        elif n in ("enter", "space"):
+            if self.sel == 0:
+                self.auto_create = True
+                self.host_here()
+            else:
+                self.go("mp_start", 1)
+        elif n == "esc":
+            self.go("mp_start", 1)
+
+    def draw_mp_server(self):
+        T, c = self.T, self.canvas
+        self.draw_bg(0)
+        ip = getattr(self, "host_ip", "127.0.0.1")
+        url = "http://%s:%d" % (ip, WEB_PORT)
+        self.text(self.cw // 2, T * 1.1, tr("mp_server_on"), "l", GREEN)
+        x0 = T * 0.9
+        self.text(x0, T * 2.5, tr("mp_srv_pc"), "xs", DIM, "w")
+        self.text(x0, T * 3.2, "%s:%d" % (ip, DEFAULT_PORT), "m", GOLD, "w")
+        self.text(x0, T * 4.4, tr("mp_srv_phone"), "xs", DIM, "w")
+        self.text(x0, T * 5.1, url, "m", GOLD, "w")
+        self.text(x0, T * 6.0, tr("mp_srv_qr"), "xs", DIM, "w")
+        others = [i for i in local_ips() if i != ip and not i.startswith("127.")]
+        if others:
+            self.text(x0, T * 6.9, tr("mp_srv_other") + " " + ", ".join(others[:3]), "xs", DIM, "w")
+        if getattr(self, "qr_cache", None) is None or self.qr_cache[0] != url:
+            self.qr_cache = (url, qr_matrix(url))
+        mat = self.qr_cache[1]
+        if mat:
+            n = len(mat)
+            box = T * 5.4
+            ms = max(2, int(box // (n + 4)))
+            qx = int(self.cw - T * 0.9 - (n + 4) * ms)
+            qy = int(T * 2.4)
+            c.create_rectangle(qx, qy, qx + (n + 4) * ms, qy + (n + 4) * ms, fill="#ffffff", outline="")
+            for y, row in enumerate(mat):
+                x = 0
+                while x < n:
+                    if row[x]:
+                        e = x
+                        while e < n and row[e]:
+                            e += 1
+                        c.create_rectangle(qx + (x + 2) * ms, qy + (y + 2) * ms, qx + (e + 2) * ms, qy + (y + 3) * ms, fill="#000000", outline="")
+                        x = e
+                    else:
+                        x += 1
+        rows = [tr("mp_create_room"), tr("back")]
+        self.draw_list(rows, self.sel, T * 8.6, T * 1.2, 0.6)
+        if self.mp_msg:
+            self.text(self.cw // 2, T * 11.0, self.mp_msg, "s", GOLD, width=int(self.cw * 0.8))
+        self.text(self.cw // 2, T * 11.5, tr("mp_srv_fw"), "xs", DIM, width=int(self.cw * 0.92))
 
     def draw_mp_connect(self):
         T = self.T
@@ -25942,7 +26173,7 @@ def web_start(port=WEB_PORT):
 # ----------------------------------------------------------------------------
 #  Автооновлення (як у Discord): при запуску перевіряє, чи є нова версія, і завантажує її
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.6.0"
 # Адреса файлу version.json (https). Порожньо = оновлення вимкнено.
 # Приклад: "https://raw.githubusercontent.com/ТВІЙ_НІК/pixel-dungeon/main/version.json"
 UPDATE_URL = ""
